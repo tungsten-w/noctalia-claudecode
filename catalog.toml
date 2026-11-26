@@ -1,0 +1,14 @@
+# Généré par tools/gen-catalog.py — ne pas éditer à la main.
+
+[[plugin]]
+id = "tungsten/claudecode"
+name = "Claude Code Usage (comptes)"
+version = "1.2.2"
+updated_at = 1795642211
+added_at = 1795642211
+author = "tungsten (based on Nicolas Bellamy's DMS plugin and the jrohland port)"
+license = "MIT"
+icon = "robot"
+description = "Claude Code subscription usage: rate limits, token burn, cost, daily activity and per-model breakdown."
+plugin_api = 43
+tags = ["ai", "development", "indicator", "system", "bar", "desktop", "panel", "service"]

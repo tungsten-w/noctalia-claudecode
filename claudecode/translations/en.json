@@ -1,0 +1,154 @@
+{
+  "all": "All",
+  "all_accounts": "All · both accounts",
+  "all_time": "All-time",
+  "close": "Close",
+  "currency": {
+    "auto_default": "usd"
+  },
+  "daily_activity": "Daily Activity",
+  "day_detail": "{day} · {tokens} tokens · {cost}",
+  "days": "Mo,Tu,We,Th,Fr,Sa,Su",
+  "loading": "Claude Code Usage — loading…",
+  "models_this_week": "Models This Week",
+  "month": "Month",
+  "year": "Year",
+  "msgs": "msgs",
+  "pace": {
+    "on": "On pace",
+    "over": "over pace",
+    "over_quota": "Over quota",
+    "under": "under pace"
+  },
+  "plan": "Plan",
+  "profile": "Profile",
+  "rate_windows": "Rate Windows",
+  "refresh": "Refresh",
+  "refreshing": "Refreshing…",
+  "resets_in": "Resets in",
+  "resetting": "Resetting…",
+  "stale_limit": "reset · no fresh data",
+  "sessions": "sessions",
+  "settings": {
+    "accent": {
+      "description": "Color for values, bars, and today's activity.",
+      "label": "Accent color"
+    },
+    "currency": {
+      "description": "Currency for displayed costs. Auto follows the interface language.",
+      "label": "Currency",
+      "options": {
+        "auto": "Auto",
+        "eur": "EUR (€)",
+        "usd": "USD ($)"
+      }
+    },
+    "pill_extras": {
+      "description": "What to show beside the percentage. Describes the window the bar metric tracks (the 5-hour one under “Both”).",
+      "label": "Bar extras",
+      "options": {
+        "both": "Time left + pace",
+        "countdown": "Time left",
+        "none": "Nothing",
+        "pace": "Pace (↑/↓ points)"
+      }
+    },
+    "pill_metric": {
+      "description": "Which rate window the bar pill shows.",
+      "label": "Bar metric",
+      "options": {
+        "both": "Both (5h · 7d)",
+        "five_hour": "5-hour window",
+        "seven_day": "7-day window"
+      }
+    },
+    "pill_style": {
+      "description": "How the bar pill draws the utilization. The ring tracks the 5-hour window when the metric is “Both”.",
+      "label": "Bar style",
+      "options": {
+        "glyph_text": "Glyph + percentage",
+        "ring": "Ring only",
+        "ring_text": "Ring + percentage"
+      }
+    },
+    "refresh_interval": {
+      "description": "How often to fetch usage data (minutes).",
+      "label": "Refresh interval"
+    },
+    "ring_color": {
+      "description": "Used only when the palette cannot be read, as with built-in themes.",
+      "label": "Ring fallback color"
+    },
+    "ring_size": {
+      "description": "Ring diameter in pixels. Keep it under the bar height.",
+      "label": "Ring size"
+    },
+    "ring_thickness": {
+      "label": "Ring thickness"
+    },
+    "ring_track_color": {
+      "label": "Ring track fallback color"
+    },
+    "show_glyph": {
+      "description": "Only applies to the glyph + percentage style.",
+      "label": "Show glyph"
+    },
+    "profile": {
+      "label": "Profile",
+      "description": "Account whose limits this pill shows: default (~/.claude) or a ~/.ccs/instances folder name."
+    },
+    "left_profile": {
+      "label": "Left panel column (Pro 1)",
+      "description": "Profile shown on the left of the click panel: default (~/.claude) or a ~/.ccs/instances folder name."
+    },
+    "right_profile": {
+      "label": "Right panel column (Pro 2)",
+      "description": "Profile shown on the right of the click panel: default (~/.claude) or a ~/.ccs/instances folder name."
+    },
+    "remote_hosts": {
+      "label": "Remote machines",
+      "description": "Other machines to count, as name=user@host separated by spaces (e.g. server=me@192.168.1.10). Needs passwordless SSH. Empty = this machine only."
+    },
+    "ssh_key": {
+      "label": "SSH key",
+      "description": "Private key for the remote machines (e.g. ~/.ssh/id_ed25519). Empty = ssh's default keys."
+    },
+    "sync_interval": {
+      "label": "Remote sync interval",
+      "description": "How often to pull the remote machines' usage (minutes)."
+    },
+    "left_label": {
+      "label": "Left column title",
+      "description": "Name shown above the left column. Empty = \"Pro 1\"."
+    },
+    "right_label": {
+      "label": "Right column title",
+      "description": "Name shown above the right column. Empty = \"Pro 2\"."
+    }
+  },
+  "settings_tooltip": "Plugin settings",
+  "since": "Since",
+  "title": "Claude Code Usage",
+  "today": "Today",
+  "token_consumption": "Token Consumption",
+  "tokens": "tokens",
+  "unavailable": "Claude Code Usage unavailable",
+  "used": "used",
+  "week": "Week",
+  "window": {
+    "other": "Rate window",
+    "scoped": "{model} (7d)",
+    "session": "Session (5h)",
+    "weekly": "Weekly (7d)"
+  },
+  "profile_missing": "Profile \"{name}\" not found",
+  "account_title": "Pro {n}",
+  "gauge": {
+    "session": "Session 5h",
+    "week": "Week"
+  },
+  "in_time": "in {time}",
+  "last_7_days": "Last 7 days",
+  "other_machines": "Other machines",
+  "other_machines_note": "this week · → = counted in that account"
+}

@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# Rapatrie les transcripts Claude Code (*.jsonl des 32 derniers jours) de chaque
+# serveur vers ~/.ccs/instances/<nom>/projects. get-claude-usage compte chaque
+# dossier d'instance comme un profil et additionne la machine au compte local qui a
+# le même accountUuid (fichier .account).
+#
+# Lancé par le service du plugin (réglage « Serveurs distants »), ou à la main.
+#
+# Hôtes, par ordre de priorité :
+#   1. $CLAUDE_USAGE_HOSTS : "nom=user@hote nom2=user@hote2" (espaces ou virgules)
+#   2. ~/.config/claude-usage-sync/hosts : une ligne "nom user@hote" (# = commentaire)
+# Clé SSH : $CLAUDE_USAGE_SSH_KEY (facultatif ; sinon les clés par défaut de ssh).
+# Prérequis : connexion SSH par clé, sans mot de passe ; rsync en face si possible.
+set -u
+
+DEST_ROOT="$HOME/.ccs/instances"
+STATE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/noctalia-claudecode"
+mkdir -p "$STATE_DIR" "$DEST_ROOT"
+
+# Une seule synchro à la fois (le service peut relancer avant la fin d'une longue).
+exec 9>"$STATE_DIR/sync.lock"
+flock -n 9 || { echo "Synchro déjà en cours" >&2; exit 0; }
+
+hosts=$(mktemp)
+trap 'rm -f "$hosts"' EXIT
+if [ -n "${CLAUDE_USAGE_HOSTS:-}" ]; then
+    printf '%s\n' "$CLAUDE_USAGE_HOSTS" | tr ',' ' ' | tr -s ' ' '\n' \
+        | awk -F= 'NF == 2 && $1 != "" && $2 != "" { print $1, $2 }' >"$hosts"
+else
+    HOSTS_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/claude-usage-sync/hosts"
+    [ -f "$HOSTS_FILE" ] || { echo "Aucun hôte : réglage vide et $HOSTS_FILE absent" >&2; exit 0; }
+    cat "$HOSTS_FILE" >"$hosts"
+fi
+
+SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=6 -o ServerAliveInterval=10)
+# Sans agent SSH (cas du service), ssh n'essaie que les noms de clé par défaut :
+# une clé au nom personnalisé doit être passée explicitement.
+key="${CLAUDE_USAGE_SSH_KEY:-}"
+key="${key/#\~/$HOME}"
+if [ -n "$key" ]; then
+    [ -f "$key" ] || { echo "Clé SSH introuvable : $key" >&2; exit 1; }
+    SSH_OPTS+=(-i "$key")
+fi
+
+failed=0
+while read -r name target _; do
+    case "$name" in ''|'#'*) continue ;; esac
+    [ -n "${target:-}" ] || { echo "$name : ligne incomplète" >&2; continue; }
+    name=$(printf '%s' "$name" | tr -cd 'A-Za-z0-9_-')
+    [ -n "$name" ] && [ "$name" != "default" ] || { echo "Nom d'hôte invalide" >&2; continue; }
+    dest="$DEST_ROOT/$name/projects"
+    list=$(mktemp)
+
+    # </dev/null : ssh ne doit pas avaler la suite de la liste d'hôtes.
+    if ! ssh "${SSH_OPTS[@]}" "$target" \
+        'cd ~/.claude/projects 2>/dev/null && find . -name "*.jsonl" -mtime -32 -print0' \
+        </dev/null >"$list" 2>/dev/null; then
+        echo "$name ($target) : injoignable ou pas de ~/.claude/projects, ignoré" >&2
+        failed=$((failed + 1)); rm -f "$list"; continue
+    fi
+
+    mkdir -p "$dest"
+    stamp="$DEST_ROOT/$name/.last-sync"
+    started=$(date +%s)
+    if command -v rsync >/dev/null \
+        && ssh "${SSH_OPTS[@]}" "$target" 'command -v rsync >/dev/null' </dev/null 2>/dev/null; then
+        rsync -a --from0 --files-from="$list" -e "ssh ${SSH_OPTS[*]}" \
+            "$target:.claude/projects/" "$dest/" </dev/null
+        ok=$?; mode=rsync
+    else
+        # Pas de rsync : tar, limité aux fichiers modifiés depuis la dernière
+        # synchro réussie (tout le mois la première fois).
+        if [ -f "$stamp" ]; then
+            age="-mmin -$(( (started - $(stat -c %Y "$stamp")) / 60 + 5 ))"
+        else
+            age="-mtime -32"
+        fi
+        ssh "${SSH_OPTS[@]}" "$target" \
+            "cd ~/.claude/projects && find . -name '*.jsonl' $age -print0 | tar -cf - --null -T -" \
+            </dev/null 2>/dev/null | tar -xf - -C "$dest"
+        ok=$(( PIPESTATUS[0] + PIPESTATUS[1] )); mode=tar
+    fi
+    if [ "$ok" -eq 0 ]; then
+        touch -d "@$started" "$stamp"
+        # Compte Anthropic connecté sur le serveur (seul oauthAccount compte : d'autres
+        # "accountUuid" existent dans ce fichier).
+        acct=$(ssh "${SSH_OPTS[@]}" "$target" 'cat ~/.claude.json 2>/dev/null' </dev/null 2>/dev/null \
+            | jq -r '.oauthAccount.accountUuid // ""' 2>/dev/null | tr -cd 'A-Za-z0-9-')
+        if [ -n "$acct" ]; then printf '%s\n' "$acct" >"$DEST_ROOT/$name/.account"; fi
+        echo "$name : synchronisé ($mode, $(tr -cd '\0' <"$list" | wc -c) sessions sur 32 jours)"
+    else
+        echo "$name ($target) : transfert $mode échoué" >&2
+        failed=$((failed + 1))
+    fi
+    rm -f "$list"
+
+    # Les sessions sorties de la fenêtre de 32 jours ne servent plus.
+    find "$dest" -name '*.jsonl' -mtime +40 -delete 2>/dev/null
+    find "$dest" -mindepth 1 -type d -empty -delete 2>/dev/null
+done <"$hosts"
+
+# Rafraîchit le widget tout de suite (sans effet si Noctalia ne tourne pas).
+noctalia msg plugin tungsten/claudecode:service all refresh >/dev/null 2>&1 || true
+[ "$failed" -eq 0 ]

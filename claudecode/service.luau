@@ -1,0 +1,155 @@
+-- Claude Code Usage — headless service (data owner).
+--
+-- Runs get-claude-usage (with --json) on the configured interval, decodes the
+-- result, and publishes it to the plugin's shared state so the bar widget and the
+-- desktop widget can mirror it without each shelling out. Mirrors the
+-- service-owns-logic pattern of the screen_recorder plugin.
+--
+--   noctalia.state.set("usage", <table>)   -- the parsed usage object
+--   noctalia.state.set("status", {...})     -- loading / ready / error + availability
+--
+-- Drive a manual refresh from the shell:
+--   noctalia msg plugin tungsten/claudecode:service all refresh
+-- and a remote sync right away (otherwise every sync_interval minutes):
+--   noctalia msg plugin tungsten/claudecode:service all sync
+
+local scriptPath = `{noctalia.pluginDir()}/get-claude-usage`
+local depsOk = noctalia.commandExists("jq") and noctalia.commandExists("curl")
+-- runAsync kills the process after 5 s unless told otherwise; a large Claude Code
+-- history takes longer than that to scan. 60 s is the host's maximum.
+local FETCH_TIMEOUT_MS = 60000
+local fetching = false
+local started = false
+
+-- Remote sync (claude-usage-sync): pulls other machines' transcripts over SSH into
+-- ~/.ccs/instances/<name>. It runs detached (setsid) because a first sync can outlast
+-- runAsync's 60 s cap; the script asks this service to refresh when it is done.
+local syncPath = `{noctalia.pluginDir()}/claude-usage-sync`
+local home = noctalia.getenv("HOME") or ""
+local cacheHome = noctalia.getenv("XDG_CACHE_HOME") or `{home}/.cache`
+local configHome = noctalia.getenv("XDG_CONFIG_HOME") or `{home}/.config`
+local legacyHostsFile = `{configHome}/claude-usage-sync/hosts`
+local lastSync = 0
+
+local function publishStatus(state, message)
+  noctalia.state.set("status", { state = state, available = depsOk, message = message or "" })
+end
+
+-- refresh_interval is in minutes (2–15); convert to the update() cadence in ms.
+local function intervalMs()
+  local mins = noctalia.getConfig("refresh_interval")
+  if type(mins) ~= "number" or mins < 1 then
+    mins = 2
+  end
+  return math.floor(mins * 60000)
+end
+
+local function fetch()
+  if fetching then
+    return
+  end
+  if not depsOk then
+    publishStatus("error", "jq and curl are required")
+    return
+  end
+
+  fetching = true
+  publishStatus("loading")
+
+  local launched = noctalia.runAsync(`bash '{scriptPath}' --json`, function(result)
+    fetching = false
+
+    if type(result) ~= "table" or result.success == false or result.exitCode ~= 0 then
+      noctalia.log("claudecode: get-claude-usage failed")
+      publishStatus("error", "Fetch failed")
+      return
+    end
+
+    local data = noctalia.json.decode(result.stdout or "")
+    if type(data) ~= "table" then
+      noctalia.log("claudecode: could not decode JSON output")
+      publishStatus("error", "Bad data")
+      return
+    end
+
+    noctalia.state.set("usage", data)
+    publishStatus("ready")
+  end, FETCH_TIMEOUT_MS)
+
+  if not launched then
+    fetching = false
+    publishStatus("error", "Could not launch get-claude-usage")
+  end
+end
+
+local function shq(s: string): string
+  return "'" .. string.gsub(s, "'", "'\\''") .. "'"
+end
+
+local function configString(key): string
+  local v = noctalia.getConfig(key)
+  if type(v) ~= "string" then
+    return ""
+  end
+  return (string.gsub(v, "^%s+", ""):gsub("%s+$", ""))
+end
+
+-- Launches claude-usage-sync when hosts are configured (setting, or the legacy
+-- ~/.config/claude-usage-sync/hosts file). force skips the interval check.
+local function sync(force: boolean?)
+  local hosts = configString("remote_hosts")
+  if hosts == "" and not noctalia.fileExists(legacyHostsFile) then
+    return
+  end
+  local mins = noctalia.getConfig("sync_interval")
+  if type(mins) ~= "number" or mins < 5 then
+    mins = 15
+  end
+  local now = os.time()
+  if not force and now - lastSync < mins * 60 then
+    return
+  end
+  lastSync = now
+
+  local env = ""
+  if hosts ~= "" then
+    env ..= `CLAUDE_USAGE_HOSTS={shq(hosts)} `
+  end
+  local key = configString("ssh_key")
+  if key ~= "" then
+    env ..= `CLAUDE_USAGE_SSH_KEY={shq(key)} `
+  end
+  local log = `{cacheHome}/noctalia-claudecode/sync.log`
+  local cmd = `mkdir -p {shq(cacheHome .. "/noctalia-claudecode")} && `
+    .. `{env}setsid -f bash {shq(syncPath)} >{shq(log)} 2>&1 </dev/null`
+  if not noctalia.runAsync(`bash -c {shq(cmd)}`, function(_) end) then
+    noctalia.log("claudecode: could not launch claude-usage-sync")
+  end
+end
+
+-- update() fires immediately at load and then on the interval — that gives us the
+-- DMS "refresh on start, then every N minutes" behavior for free.
+function update()
+  noctalia.setUpdateInterval(intervalMs())
+  if not started then
+    started = true
+    if not depsOk then
+      publishStatus("error", "jq and curl are required")
+    end
+  end
+  sync(false)
+  fetch()
+end
+
+-- The bar widget bumps this nonce on click to force an out-of-band refresh.
+noctalia.state.watch("refresh_nonce", function()
+  fetch()
+end)
+
+function onIpc(event)
+  if event == "refresh" then
+    fetch()
+  elseif event == "sync" then
+    sync(true)
+  end
+end
