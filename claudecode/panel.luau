@@ -254,7 +254,19 @@ local function gaugeImage(key, w, h, percent, role, charging)
   if frameSeq >= KEEP_FRAMES then
     noctalia.removeFile(`{dir}/{name}-{frameSeq - KEEP_FRAMES}.svg`)
   end
-  return ui.image({ key = `gauge-{key}`, path = path, width = w, height = h })
+  if path ~= g.path then
+    g.prevPath, g.path = g.path, path
+  end
+  -- Double buffer. Since Noctalia 5.6 (async texture cache, 20/11/2026) an image
+  -- whose path changes is blank until the new file is decoded, which made the
+  -- gauges blink. The lower image holds the previous frame: the upper image
+  -- still holds that file, so it comes straight from the cache, and it shows
+  -- through while the new frame decodes. The lower image is listed first so it
+  -- takes its lease before the upper one lets go of the file.
+  return ui.column({ key = `gauge-{key}`, width = w, height = h, gap = 0 }, {
+    ui.image({ key = "under", path = g.prevPath or path, width = w, height = h }),
+    ui.image({ key = "over", path = path, width = w, height = h, translateY = -h }),
+  })
 end
 
 -- ── small ui.* helpers ──────────────────────────────────────────────────────
