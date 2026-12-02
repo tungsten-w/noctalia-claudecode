@@ -111,6 +111,19 @@ local function bubbleOpacity(progress, maxOpacity)
   return math.max(0, math.min(1, progress * 6, (1 - progress) * 4)) * maxOpacity
 end
 
+local function bubbleAbove(y, surfaceY, a)
+  local band = math.max(1, a)
+  return math.max(0, math.min(1, (surfaceY + band - y) / (2 * band)))
+end
+
+local function bubblePeakOpacity(above) return 0.4 + (0.85 - 0.4) * above end
+
+local function hexRgb(hex)
+  local r, g, b = tostring(hex):match("^#?(%x%x)(%x%x)(%x%x)")
+  if not r then return 255, 255, 255 end
+  return tonumber(r, 16), tonumber(g, 16), tonumber(b, 16)
+end
+
 -- ── gauge state + frame ─────────────────────────────────────────────────────
 
 local function gaugeState(key, w, h, fraction)
@@ -154,9 +167,9 @@ local function stepGauge(g, dt, bubbling)
       b.rising, b.t = false, 0
     elseif b.rising then
       b.t += dt
-      if b.t >= b.spec.duration * (g.travelScale or 1) then
+      if b.t >= b.spec.duration then
         b.spec = bubbleSpec(g.w, g.h)
-        b.rising, b.t, b.wait = false, 0, b.spec.rest * (0.2 + b.index * 0.3) * (g.travelScale or 1)
+        b.rising, b.t, b.wait = false, 0, b.spec.rest * (0.2 + b.index * 0.3)
       end
     else
       b.wait -= dt
@@ -191,35 +204,23 @@ local function gaugeSvg(g, liquid, background, charging, bubbling)
   }
 
   if bubbling then
-    -- Bubbles rise through the liquid only and pop at its surface: drawn over
-    -- the empty part of the capsule they read as stray dots. The trough of the
-    -- front wave is the surface they stop at.
-    -- Bubbles rise through the liquid only and pop where they meet the front
-    -- wave's surface above them: drawn over the empty part of the capsule they
-    -- read as stray dots. In shallow liquid (a low level) they shrink to fit its
-    -- depth, rise faster, and stay inside the capsule's rounded bottom.
-    local depth = h - (levelY + a) -- from the mean surface
-    g.travelScale = math.max(0.35, math.min(1, depth / h))
-    local cx = w / 2
+    local lr, lg, lb = hexRgb(liquid)
+    local surfaceY = levelY + a
     for _, b in g.bubbles do
-      if b.rising and depth >= 5 then
-        local s = b.spec
-        local r = math.max(1.2, math.min(s.size / 2, depth * 0.22))
-        local start, finish = h - r, levelY + r -- finish: the crests
-        local p = math.min(1, b.t / (s.duration * g.travelScale))
+      if b.rising then
+        local p = b.t / b.spec.duration
         p = 1 - math.cos(p * math.pi / 2) -- Easing.InSine
-        local y = start + (finish - start) * p
-        -- Half the capsule's width at this height, less the bubble.
-        local dy = math.max(0, y - (h - cx))
-        local half = math.max(0, math.sqrt(math.max(0, cx * cx - dy * dy)) - r - 1)
+        local s = b.spec
+        local start, finish = h + s.size / 2, -s.size / 2
         local x = s.x + s.wobble * math.sin(p * TAU * s.cycles)
-        x = math.max(cx - half, math.min(cx + half, x))
-        local surface = levelY + a + a * math.sin(TAU * (x - frontX) / w)
-        -- Fade out over the last bubble diameter below the surface: it pops.
-        local pop = math.max(0, math.min(1, (y - surface - r * 0.5) / (2 * r)))
-        local op = bubbleOpacity(p, 0.6) * pop
+        local y = start + (finish - start) * p
+        local above = bubbleAbove(y, surfaceY, a)
+        local op = bubbleOpacity(p, bubblePeakOpacity(above))
         if op > 0.005 then
-          table.insert(parts, `<circle cx="{num(x)}" cy="{num(y)}" r="{num(r)}" fill="#FFFFFF" fill-opacity="{num(op)}"/>`)
+          local cr = math.floor(255 + (lr - 255) * above + 0.5)
+          local cg = math.floor(255 + (lg - 255) * above + 0.5)
+          local cb = math.floor(255 + (lb - 255) * above + 0.5)
+          table.insert(parts, `<circle cx="{num(x)}" cy="{num(y)}" r="{num(s.size / 2)}" fill="rgb({cr},{cg},{cb})" fill-opacity="{num(op)}"/>`)
         end
       end
     end
