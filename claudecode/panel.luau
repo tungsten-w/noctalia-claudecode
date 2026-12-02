@@ -46,7 +46,12 @@ local isOpen = false
 local hovered = nil -- { side = "left"|"right", day = 1..7 } while over a daily bar
 local clock = 0 -- ms since the panel opened
 local sinceDraw = 0
-local frameParity = 0
+-- Every frame is written under a new file name. Since Noctalia 5.6.0-r6532
+-- (texture sharing, 28/11/2026) a texture is shared by path, so the two
+-- alternating names used before kept showing the first frames loaded: the
+-- liquid stayed empty and the bubbles froze. Old frames are deleted.
+local frameSeq = 0
+local KEEP_FRAMES = 30 -- ~0.5 s: never delete a frame the async decoder may still read
 local gauges = {} -- per-gauge animation state, keyed "<side>:<window id>"
 local outDir = nil
 
@@ -104,19 +109,6 @@ end
 
 local function bubbleOpacity(progress, maxOpacity)
   return math.max(0, math.min(1, progress * 6, (1 - progress) * 4)) * maxOpacity
-end
-
-local function bubbleAbove(y, surfaceY, a)
-  local band = math.max(1, a)
-  return math.max(0, math.min(1, (surfaceY + band - y) / (2 * band)))
-end
-
-local function bubblePeakOpacity(above) return 0.4 + (0.85 - 0.4) * above end
-
-local function hexRgb(hex)
-  local r, g, b = tostring(hex):match("^#?(%x%x)(%x%x)(%x%x)")
-  if not r then return 255, 255, 255 end
-  return tonumber(r, 16), tonumber(g, 16), tonumber(b, 16)
 end
 
 -- ── gauge state + frame ─────────────────────────────────────────────────────
@@ -199,23 +191,24 @@ local function gaugeSvg(g, liquid, background, charging, bubbling)
   }
 
   if bubbling then
-    local lr, lg, lb = hexRgb(liquid)
-    local surfaceY = levelY + a
+    -- Bubbles rise through the liquid only and pop at its surface: drawn over
+    -- the empty part of the capsule they read as stray dots. The trough of the
+    -- front wave is the surface they stop at.
+    local surfaceY = levelY + 2 * a
     for _, b in g.bubbles do
       if b.rising then
-        local p = b.t / b.spec.duration
-        p = 1 - math.cos(p * math.pi / 2) -- Easing.InSine
         local s = b.spec
-        local start, finish = h + s.size / 2, -s.size / 2
-        local x = s.x + s.wobble * math.sin(p * TAU * s.cycles)
-        local y = start + (finish - start) * p
-        local above = bubbleAbove(y, surfaceY, a)
-        local op = bubbleOpacity(p, bubblePeakOpacity(above))
-        if op > 0.005 then
-          local cr = math.floor(255 + (lr - 255) * above + 0.5)
-          local cg = math.floor(255 + (lg - 255) * above + 0.5)
-          local cb = math.floor(255 + (lb - 255) * above + 0.5)
-          table.insert(parts, `<circle cx="{num(x)}" cy="{num(y)}" r="{num(s.size / 2)}" fill="rgb({cr},{cg},{cb})" fill-opacity="{num(op)}"/>`)
+        local r = s.size / 2
+        local start, finish = h + r, surfaceY + r
+        if finish < start - 2 * s.size then
+          local p = b.t / s.duration
+          p = 1 - math.cos(p * math.pi / 2) -- Easing.InSine
+          local x = s.x + s.wobble * math.sin(p * TAU * s.cycles)
+          local y = start + (finish - start) * p
+          local op = bubbleOpacity(p, 0.45)
+          if op > 0.005 then
+            table.insert(parts, `<circle cx="{num(x)}" cy="{num(y)}" r="{num(r)}" fill="#FFFFFF" fill-opacity="{num(op)}"/>`)
+          end
         end
       end
     end
@@ -246,15 +239,20 @@ local function gaugeImage(key, w, h, percent, role, charging)
   g.charging = charging
   local liquid = ring.color(role, nil, false)
   local background = ring.color("surface_container_highest", "surface_container", true)
-  local path = `{dir}/tungsten-claudecode-{safeKey(key)}-{frameParity}.svg`
+  local name = `tungsten-claudecode-{safeKey(key)}`
+  local path = `{dir}/{name}-{frameSeq}.svg`
   local svg = gaugeSvg(g, liquid, background, charging, true)
   if not noctalia.writeFile(path, svg) then
     -- Runtime dir not writable: fall back to the plugin data dir for good.
     local data = noctalia.pluginDataDir()
     if not data or dir == data then return nil end
     outDir = data
-    path = `{data}/tungsten-claudecode-{safeKey(key)}-{frameParity}.svg`
+    dir = data
+    path = `{data}/{name}-{frameSeq}.svg`
     if not noctalia.writeFile(path, svg) then return nil end
+  end
+  if frameSeq >= KEEP_FRAMES then
+    noctalia.removeFile(`{dir}/{name}-{frameSeq - KEEP_FRAMES}.svg`)
   end
   return ui.image({ key = `gauge-{key}`, path = path, width = w, height = h })
 end
@@ -609,7 +607,7 @@ function onFrameTick(deltaMs)
   end
   if sinceDraw >= FRAME_MS then
     sinceDraw = 0
-    frameParity = 1 - frameParity
+    frameSeq += 1
     render()
   end
 end

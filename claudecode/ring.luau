@@ -71,8 +71,7 @@ end
 
 -- ── public entry point ──────────────────────────────────────────────────────
 
-local lastKey = nil
-local lastPath = nil
+local previous = {} -- last ring file written, per profile tag
 
 -- One ring: `spec` is { frac = 0..1, role = palette role for the arc }. Returns an
 -- absolute path to a ready SVG, or nil when one cannot be written (the caller
@@ -94,16 +93,21 @@ function M.path(spec, opts)
   if dir == nil then return nil end
   -- One file per profile: pills showing different accounts must not share a ring.
   local tag = tostring(opts.profile or "default"):gsub("[^%w_-]", "_")
-  local path = `{dir}/pill-ring-{tag}.svg`
-
   local key = `{size}|{num(lw)}|{num(frac)}|{fill}|{track}`
-  if key == lastKey and lastPath == path and noctalia.fileExists(path) then
+  -- The file name follows the content: Noctalia's texture cache shares textures
+  -- by path, so rewriting one name kept showing the first ring it loaded.
+  local hash = 5381
+  for i = 1, #key do hash = (hash * 33 + string.byte(key, i)) % 4294967296 end
+  local path = `{dir}/pill-ring-{tag}-{string.format("%08x", hash)}.svg`
+  if noctalia.fileExists(path) then
     return path
   end
 
   local ok = noctalia.writeFile(path, buildSvg(size, lw, frac, track, fill))
   if not ok then return nil end
-  lastKey, lastPath = key, path
+  local prev = previous[tag]
+  if prev and prev ~= path then noctalia.removeFile(prev) end
+  previous[tag] = path
   return path
 end
 
