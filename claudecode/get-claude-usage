@@ -505,10 +505,13 @@ access_token() {
         fi
     fi
 
+    # The CLI's own User-Agent: with "claude-code/<version>" the endpoint
+    # answered rate_limit_error for every refresh (01-02/12/2026) while the same
+    # refresh token went through as "claude-cli/<version> (external, cli)".
     resp=$(curl -s --max-time 10 -X POST \
         -H "Content-Type: application/json" \
         -H "Accept: application/json" \
-        -H "User-Agent: claude-code/${CLAUDE_VERSION}" \
+        -H "User-Agent: claude-cli/${CLAUDE_VERSION} (external, cli)" \
         -d "$(jq -n --arg rt "$refresh_token" --arg cid "$OAUTH_CLIENT_ID" \
               '{grant_type: "refresh_token", refresh_token: $rt, client_id: $cid}')" \
         "$OAUTH_TOKEN_URL" 2>/dev/null || echo '{}')
