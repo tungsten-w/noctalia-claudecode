@@ -3,9 +3,9 @@
 --
 -- Left column: the left_profile setting (default "default", Pro 1); right column:
 -- right_profile (default "pro2", Pro 2). Each column shows one liquid gauge per rate
--- window, the account's tokens / cost and a compact 7-day chart. Session logs
--- synced from other machines are added to the column whose profile has the same
--- account uuid; the strip at the bottom lists them per machine.
+-- window, the account's tokens / cost and a compact 7-day chart. Every machine's
+-- sessions (synced ones included) are added to the column of the account they were
+-- billed to; the strip at the bottom lists them per machine.
 --
 -- The liquid gauges port frostalia's NLiquidBattery (Widgets/NLiquidBattery.qml and
 -- Helpers/BatteryLiquid.js, https://github.com/luniiya/frostalia, GPL-3.0): two
@@ -475,15 +475,20 @@ end
 local function machinesStrip(left, right)
   local items = {}
   if type(usage.profile_data) == "table" then
-    -- Machines sharing a column's account are already in that column's totals; the
-    -- strip only names which one, so nothing is counted twice.
-    local owner = {}
+    -- A machine's sessions are already in the totals of the column whose account
+    -- they were billed to; the strip only names which ones, so nothing counts twice.
+    local colAcct = {}
     for n, prof in { [1] = left, [2] = right } do
-      for _, m in shared.accountMachines(usage, prof) do owner[m.name] = n end
+      local cp = shared.findProfile(usage, prof)
+      colAcct[n] = cp and cp.account
     end
     for _, p in usage.profile_data do
       if type(p) == "table" and p.name ~= left and p.name ~= right and p.name ~= "default" then
-        local tag = owner[p.name] and ` → {accountTitle(owner[p.name])}` or ""
+        local billed, cols = shared.billedAccounts(p), {}
+        for n = 1, 2 do
+          if type(colAcct[n]) == "string" and colAcct[n] ~= "" and billed[colAcct[n]] then table.insert(cols, accountTitle(n)) end
+        end
+        local tag = #cols > 0 and ` → {table.concat(cols, " + ")}` or ""
         table.insert(items, `{p.name} {formatTokens(p.week_tokens)}{tag}`)
       end
     end

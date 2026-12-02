@@ -71,7 +71,7 @@ make_jsonl_line() {
 
 # The rows cache for a test env's default profile.
 rows_cache_dir() {
-    echo "$1/.cache/noctalia-claudecode/rows-v1$1/.claude/projects"
+    echo "$1/.cache/noctalia-claudecode/rows-v2$1/.claude/projects"
 }
 
 # ============================================================
@@ -1362,6 +1362,30 @@ CREDEOF
 OUT44=$(HOME="$ENV44" PATH="$MOCK44:$PATH" bash "$SCRIPT" 2>/dev/null)
 assert_eq "$(echo "$OUT44" | grep "^FIVE_HOUR_UTIL=" | cut -d= -f2)" "55" "token renewed by claude auth status is used"
 assert_eq "$(jq -r .claudeAiOauth.refreshToken "$ENV44/.claude/.credentials.json")" "cc-refresh" "the CLI's credentials are kept"
+
+# ============================================================
+echo "=== Test 45: usage is billed to each session's owner, not the current login ==="
+# ============================================================
+ENV45=$(setup_env "test45")
+P45="$ENV45/.claude/projects/test-project"
+echo '{"oauthAccount":{"accountUuid":"acct-a"}}' > "$ENV45/.claude.json"
+owner45() { printf '{"type":"session-owner","accountUuid":"%s","via":"login","sessionId":"%s"}\n' "$1" "$2"; }
+{ owner45 acct-b s1; make_jsonl_line "$TODAY" "claude-opus-4-20250514" 1000 0 0 0 "s1" "m1"; } > "$P45/a.jsonl"
+mkdir -p "$P45/s1/subagents"
+make_jsonl_line "$TODAY" "claude-opus-4-20250514" 10 0 0 0 "s1" "m2" > "$P45/s1/subagents/agent-x.jsonl"
+make_jsonl_line "$TODAY" "claude-opus-4-20250514" 100 0 0 0 "s2" "m3" > "$P45/b.jsonl"
+{ owner45 acct-a s3; make_jsonl_line "$TODAY" "claude-opus-4-20250514" 1 0 0 0 "s3" "m4"
+  owner45 acct-b s3; make_jsonl_line "$TODAY" "claude-opus-4-20250514" 2 0 0 0 "s3" "m5"; } > "$P45/c.jsonl"
+mkdir -p "$ENV45/.local/state/noctalia-claudecode/ledger-v1$ENV45/.claude"
+echo "$TODAY 2000 0.0000" > "$ENV45/.local/state/noctalia-claudecode/ledger-v1$ENV45/.claude/projects.tsv"
+JSON45=$(HOME="$ENV45" XDG_STATE_HOME="$ENV45/.local/state" PATH="$TMPDIR_ROOT:$PATH" bash "$SCRIPT" --json 2>/dev/null)
+by45() { echo "$JSON45" | jq -r --arg a "$1" --arg f "$2" '.profile_data[] | select(.name == "default") | .by_account[] | select(.account == $a) | .[$f]'; }
+assert_eq "$(by45 acct-b week_tokens)" "1012" "owned rows, their subagent and a mid-session /login go to the owner"
+assert_eq "$(by45 acct-a week_tokens)" "101" "rows without an owner fall back to the current login"
+assert_eq "$(by45 acct-b week_sessions)" "2" "sessions are counted per account"
+assert_eq "$(by45 acct-a year_tokens)" "988" "a pre-account ledger day keeps only what the accounts do not cover"
+assert_eq "$(echo "$JSON45" | jq -r .year_tokens)" "2000" "the year total does not shrink"
+assert_eq "$(echo "$JSON45" | jq -r .week_tokens)" "1113" "the totals still add every row once"
 
 # ============================================================
 echo ""

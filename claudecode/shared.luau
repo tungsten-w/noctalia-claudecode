@@ -398,11 +398,46 @@ function M.accountMachines(usage, name)
   return list
 end
 
+local ACCOUNT_SUMS = { "week_tokens", "month_tokens", "week_messages", "week_sessions", "today_cost", "week_cost", "month_cost", "year_tokens", "year_cost" }
+
+-- Whether the script split each profile's usage by the account each session was
+-- billed to (profile_data[].by_account, from the transcripts' session-owner records).
+local function hasByAccount(usage)
+  for _, o in usage.profile_data do
+    if type(o) == "table" and type(o.by_account) == "table" then return true end
+  end
+  return false
+end
+
 -- projection() of one profile with the tokens and costs of its account's other
 -- machines added in, so Today / Week / the 7-day chart show the account's total.
+-- With by_account, every machine's sessions billed to the account are summed, so a
+-- machine that switched login mid-week counts on both sides.
 function M.accountProjection(usage, name)
   local proj = M.projection(usage, name)
   if not proj then return nil end
+  local p = M.findProfile(usage, name)
+  local acct = p and p.account
+  if type(acct) == "string" and acct ~= "" and type(usage.profile_data) == "table" and hasByAccount(usage) then
+    local daily, costs = {}, {}
+    for i = 1, 7 do daily[i], costs[i] = 0, 0 end
+    for _, f in ACCOUNT_SUMS do proj[f] = 0 end
+    for _, o in usage.profile_data do
+      if type(o) == "table" and type(o.by_account) == "table" then
+        for _, e in o.by_account do
+          if type(e) == "table" and e.account == acct then
+            for _, f in ACCOUNT_SUMS do proj[f] += tonumber(e[f]) or 0 end
+            for i = 1, 7 do
+              daily[i] += tonumber(type(e.daily) == "table" and e.daily[i]) or 0
+              costs[i] += tonumber(type(e.daily_costs) == "table" and e.daily_costs[i]) or 0
+            end
+          end
+        end
+      end
+    end
+    proj.daily, proj.daily_costs = daily, costs
+    return proj
+  end
   local machines = M.accountMachines(usage, name)
   if #machines == 0 then return proj end
   local function sumArray(field)
@@ -416,12 +451,27 @@ function M.accountProjection(usage, name)
     return out
   end
   proj.daily, proj.daily_costs = sumArray("daily"), sumArray("daily_costs")
-  for _, f in { "week_tokens", "month_tokens", "week_messages", "week_sessions", "today_cost", "week_cost", "month_cost", "year_tokens", "year_cost" } do
+  for _, f in ACCOUNT_SUMS do
     local v = tonumber(proj[f]) or 0
     for _, m in machines do v += tonumber(m[f]) or 0 end
     proj[f] = v
   end
   return proj
+end
+
+-- Accounts a profile's sessions this week were billed to: by_account entries with
+-- tokens this week, else the profile's current account.
+function M.billedAccounts(p)
+  local out = {}
+  if type(p) ~= "table" then return out end
+  if type(p.by_account) == "table" then
+    for _, e in p.by_account do
+      if type(e) == "table" and (tonumber(e.week_tokens) or 0) > 0 then out[e.account] = true end
+    end
+  elseif type(p.account) == "string" and p.account ~= "" then
+    out[p.account] = true
+  end
+  return out
 end
 
 -- ["all", <profiles…>] — the cycle / tab order shared by panel and desktop widget.
