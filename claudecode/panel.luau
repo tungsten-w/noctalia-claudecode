@@ -154,9 +154,9 @@ local function stepGauge(g, dt, bubbling)
       b.rising, b.t = false, 0
     elseif b.rising then
       b.t += dt
-      if b.t >= b.spec.duration then
+      if b.t >= b.spec.duration * (g.travelScale or 1) then
         b.spec = bubbleSpec(g.w, g.h)
-        b.rising, b.t, b.wait = false, 0, b.spec.rest * (0.2 + b.index * 0.3)
+        b.rising, b.t, b.wait = false, 0, b.spec.rest * (0.2 + b.index * 0.3) * (g.travelScale or 1)
       end
     else
       b.wait -= dt
@@ -194,21 +194,32 @@ local function gaugeSvg(g, liquid, background, charging, bubbling)
     -- Bubbles rise through the liquid only and pop at its surface: drawn over
     -- the empty part of the capsule they read as stray dots. The trough of the
     -- front wave is the surface they stop at.
-    local surfaceY = levelY + 2 * a
+    -- Bubbles rise through the liquid only and pop where they meet the front
+    -- wave's surface above them: drawn over the empty part of the capsule they
+    -- read as stray dots. In shallow liquid (a low level) they shrink to fit its
+    -- depth, rise faster, and stay inside the capsule's rounded bottom.
+    local depth = h - (levelY + a) -- from the mean surface
+    g.travelScale = math.max(0.35, math.min(1, depth / h))
+    local cx = w / 2
     for _, b in g.bubbles do
-      if b.rising then
+      if b.rising and depth >= 5 then
         local s = b.spec
-        local r = s.size / 2
-        local start, finish = h + r, surfaceY + r
-        if finish < start - 2 * s.size then
-          local p = b.t / s.duration
-          p = 1 - math.cos(p * math.pi / 2) -- Easing.InSine
-          local x = s.x + s.wobble * math.sin(p * TAU * s.cycles)
-          local y = start + (finish - start) * p
-          local op = bubbleOpacity(p, 0.45)
-          if op > 0.005 then
-            table.insert(parts, `<circle cx="{num(x)}" cy="{num(y)}" r="{num(r)}" fill="#FFFFFF" fill-opacity="{num(op)}"/>`)
-          end
+        local r = math.max(1.2, math.min(s.size / 2, depth * 0.22))
+        local start, finish = h - r, levelY + r -- finish: the crests
+        local p = math.min(1, b.t / (s.duration * g.travelScale))
+        p = 1 - math.cos(p * math.pi / 2) -- Easing.InSine
+        local y = start + (finish - start) * p
+        -- Half the capsule's width at this height, less the bubble.
+        local dy = math.max(0, y - (h - cx))
+        local half = math.max(0, math.sqrt(math.max(0, cx * cx - dy * dy)) - r - 1)
+        local x = s.x + s.wobble * math.sin(p * TAU * s.cycles)
+        x = math.max(cx - half, math.min(cx + half, x))
+        local surface = levelY + a + a * math.sin(TAU * (x - frontX) / w)
+        -- Fade out over the last bubble diameter below the surface: it pops.
+        local pop = math.max(0, math.min(1, (y - surface - r * 0.5) / (2 * r)))
+        local op = bubbleOpacity(p, 0.6) * pop
+        if op > 0.005 then
+          table.insert(parts, `<circle cx="{num(x)}" cy="{num(y)}" r="{num(r)}" fill="#FFFFFF" fill-opacity="{num(op)}"/>`)
         end
       end
     end
