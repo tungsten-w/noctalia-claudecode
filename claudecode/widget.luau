@@ -160,11 +160,23 @@ local function render()
 
   -- Ring styles. A failed write (no data dir, unwritable) falls through to the
   -- glyph pill rather than blanking the widget out.
+  -- Under "both" the arc is the 5-hour window, so the week fills a pie in the
+  -- middle: muted while on pace, amber over pace, a solid red dot once used up.
+  local inner = nil
+  if metric == "both" then
+    local st = pSeven.status
+    inner = {
+      frac = seven / 100,
+      role = paceColor(st, "on_surface"),
+      opacity = (st == "over" or st == "over_quota") and 1 or 0.55,
+    }
+  end
   local ringPath = nil
   if cfg.style == "ring" or cfg.style == "ring_text" then
     ringPath = ring.path({
       frac = arc.pct / 100,
       role = paceColor(arc.p.status, "on_surface"),
+      inner = inner,
     }, {
       size = cfg.size,
       thickness = cfg.thickness,

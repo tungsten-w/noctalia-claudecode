@@ -13,13 +13,17 @@ Dans la barre, un anneau par compte (remplissage = limite 5 h) ; un clic ouvre l
 
 <p align="center"><img src="screenshots/bar-widget.png" alt="Widget de barre" width="216"></p>
 
+Avec « Bar metric = Both (5h · 7d) », le centre de l'anneau montre la semaine : un camembert atténué tant qu'on suit le rythme, coloré (`tertiary`) au-dessus du rythme, disque plein (`error`) à 100 % :
+
+<p align="center"><img src="screenshots/bar-week.png" alt="Pastilles : semaine à 56 % au-dessus du rythme, et semaine épuisée" width="208"></p>
+
 ## Fonctions
 
 - Deux comptes Claude Pro/Max côte à côte (limite 5 h, limite hebdo, rythme « under / over pace »).
 - Tokens et coût par jour, semaine, mois, année ; histogramme des 7 derniers jours.
 - Agrégat « All · both accounts » et usage des autres machines, synchronisé en SSH.
 - Registre quotidien local pour garder l'historique au-delà des 30 jours de Claude Code.
-- Widget de barre, panneau et tuile de bureau.
+- Widget de barre (limite 5 h en anneau, semaine au centre), panneau, tuile de bureau et d'écran de verrouillage.
 
 ## Installation
 
