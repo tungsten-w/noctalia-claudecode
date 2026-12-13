@@ -87,6 +87,15 @@ while read -r name target _; do
         acct=$(ssh "${SSH_OPTS[@]}" "$target" 'cat ~/.claude.json 2>/dev/null' </dev/null 2>/dev/null \
             | jq -r '.oauthAccount.accountUuid // ""' 2>/dev/null | tr -cd 'A-Za-z0-9-')
         if [ -n "$acct" ]; then printf '%s\n' "$acct" >"$DEST_ROOT/$name/.account"; fi
+        # Les /login tapés dans une session : get-claude-usage en déduit quand une
+        # session a changé de compte (sa ligne session-owner ne change pas).
+        if ssh "${SSH_OPTS[@]}" "$target" \
+            "grep -aF '\"display\":\"/login\"' ~/.claude/history.jsonl 2>/dev/null; true" \
+            </dev/null >"$DEST_ROOT/$name/history.jsonl.tmp" 2>/dev/null; then
+            mv -f "$DEST_ROOT/$name/history.jsonl.tmp" "$DEST_ROOT/$name/history.jsonl"
+        else
+            rm -f "$DEST_ROOT/$name/history.jsonl.tmp"
+        fi
         echo "$name : synchronisé ($mode, $(tr -cd '\0' <"$list" | wc -c) sessions sur 32 jours)"
     else
         echo "$name ($target) : transfert $mode échoué" >&2

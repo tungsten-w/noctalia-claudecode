@@ -140,19 +140,23 @@ fi
 # refreshes almost every file is unchanged. Each source file's rows are cached in a file
 # whose name carries the source's size and mtime; a source is re-read only when no cache
 # file carries its current stamp. Rows hold no prices, so a pricing refresh applies at once.
-ROWS_CACHE_ROOT="${XDG_CACHE_HOME:-${HOME}/.cache}/noctalia-claudecode/rows-v2"
-# rows-v1 rows carried no account; drop that cache once.
-rm -rf "${XDG_CACHE_HOME:-${HOME}/.cache}/noctalia-claudecode/rows-v1" 2>/dev/null || true
+ROWS_CACHE_ROOT="${XDG_CACHE_HOME:-${HOME}/.cache}/noctalia-claudecode/rows-v3"
+# rows-v1 rows carried no account, rows-v2 only the date; drop those caches once.
+rm -rf "${XDG_CACHE_HOME:-${HOME}/.cache}/noctalia-claudecode/rows-v"[12] 2>/dev/null || true
 # Per-profile "date tokens cost" ledger, one line per day (state, not cache: it
 # holds days whose transcripts are gone).
 LEDGER_ROOT="${XDG_STATE_HOME:-${HOME}/.local/state}/noctalia-claudecode/ledger-v1"
+LEDGER_RECOMPUTE_DAYS=28
 
-# One assistant record as a row: date model input output cache_read cache_write sessionId
-# messageId account. account is the accountUuid of the last "session-owner" record
-# above it in the same file ("-" when none): Claude Code writes one when a session
-# starts or resumes and after a /login, so a machine's history can span accounts. One API response is written as several lines sharing message.id; the
+# One assistant record as a row: time model input output cache_read cache_write sessionId
+# messageId account. time is the UTC timestamp to the second (its first 10 characters
+# are the date). account is the accountUuid of the last "session-owner" record above
+# it in the same file ("-" when none). Claude Code writes one when a session starts or
+# resumes, but a /login inside a session does NOT change it (08/12/2026: the session
+# kept naming the old account for hours): the /login lines of history.jsonl correct
+# that, see count_profile_tokens. One API response is written as several lines sharing message.id; the
 # aggregation keeps one row per id.
-ROW_JQ='"\(.timestamp[:10]) \(.message.model // "unknown") \(.message.usage.input_tokens // 0) \(.message.usage.output_tokens // 0) \(.message.usage.cache_read_input_tokens // 0) \(.message.usage.cache_creation_input_tokens // 0) \(.sessionId // "unknown") \(.message.id // "-")"'
+ROW_JQ='"\(.timestamp[:19]) \(.message.model // "unknown") \(.message.usage.input_tokens // 0) \(.message.usage.output_tokens // 0) \(.message.usage.cache_read_input_tokens // 0) \(.message.usage.cache_creation_input_tokens // 0) \(.sessionId // "unknown") \(.message.id // "-")"'
 
 # The jq filter that keeps assistant and session-owner records, shared by both paths
 # below. Its input lines are "<file>:<json>" (grep -H); it prints "<file>\t<row>" or
@@ -286,6 +290,14 @@ count_profile_tokens() {
     local out_file="$2"
     local own_acct="${3:-}"
 
+    # "/login" typed inside a session, from the history.jsonl next to the projects
+    # dir (claude-usage-sync copies these lines from the servers): "<UTC time> <session>".
+    local logins="$out_file.logins"
+    grep -aF '"display":"/login"' "$(dirname "$proj_dir")/history.jsonl" 2>/dev/null \
+        | jq -r 'select(.display == "/login" and (.timestamp | type) == "number" and (.sessionId | type) == "string")
+            | "\(.timestamp / 1000 | floor | todate | .[:19]) \(.sessionId)"' 2>/dev/null \
+        | sort > "$logins" || true
+
     # Day dates for the calendar week (same logic as outer scope)
     local day_dates=""
     for i in $(seq 0 6); do
@@ -297,9 +309,13 @@ count_profile_tokens() {
     # Called on the left of ||, so errexit is off inside: a failing step degrades the
     # numbers for one run instead of killing the profile's subshell.
     { emit_rows_cached "$proj_dir" || emit_rows_direct "$proj_dir"; } \
-        | awk -v week_start="$WEEK_START" -v month_start="$MONTH_START" -v today="$TODAY" -v day_dates="$day_dates" -v pricing="$PRICING_AWK" -v own="${own_acct:--}" '
+        | awk -v week_start="$WEEK_START" -v month_start="$MONTH_START" -v today="$TODAY" -v day_dates="$day_dates" -v pricing="$PRICING_AWK" -v own="${own_acct:--}" -v logins="$logins" '
         BEGIN {
             split(day_dates, dates, ",")
+            while ((getline line < logins) > 0) {
+                split(line, lp, " ")
+                if (lp[2] != "") { nl++; l_ts[nl] = lp[1]; l_sess[nl] = lp[2] }
+            }
             has_pricing = 0
             if (pricing != "") {
                 n = split(pricing, pmodels, ",")
@@ -317,7 +333,12 @@ count_profile_tokens() {
         # output_tokens can grow while a response streams, so the largest one wins. On a
         # tie (a resumed session copies earlier messages) the smaller row wins, so the
         # result does not depend on file order. Rows without an id are never merged.
-        $9 != "" && $9 != "-" { sess_owner[$7] = $9 }
+        $9 != "" && $9 != "-" {
+            sess_owner[$7] = $9
+            # When each session started and on which account (subagent files carry
+            # no owner and are left out).
+            if (!($7 in s_start) || $1 < s_start[$7]) { s_start[$7] = $1; s_own[$7] = $9 }
+        }
         $8 == "-" || $8 == "" { loose[++n_loose] = $0; next }
         {
             if (!($8 in best) || $4 + 0 > best_out[$8] || ($4 + 0 == best_out[$8] && $0 < best[$8])) {
@@ -325,15 +346,18 @@ count_profile_tokens() {
                 best_out[$8] = $4 + 0
             }
         }
-        function tally(row,    f, date, model, inp, out, cr, cw, sess, total, n_parts, mparts, family, cost, a) {
+        function tally(row,    f, ts, date, model, inp, out, cr, cw, sess, total, n_parts, mparts, family, cost, a, k) {
             split(row, f, " ")
-            date = f[1]; model = f[2]
+            ts = f[1]; date = substr(ts, 1, 10); model = f[2]
             inp = f[3] + 0; out = f[4] + 0; cr = f[5] + 0; cw = f[6] + 0
             sess = f[7]
             total = inp + out + cr + cw
             # "?" = no session-owner anywhere: billed to whoever is logged in now.
             a = f[9]
             if (a == "" || a == "-") a = (sess in sess_owner) ? sess_owner[sess] : "?"
+            # After a /login made while the session ran, its owner says nothing: bill
+            # the account the machine was logged in to at that time.
+            if ((sess in first_login) && ts > first_login[sess]) { k = account_at(ts); if (k != "") a = k }
             accts[a] = 1
             a_day[a, date] += total
 
@@ -359,7 +383,37 @@ count_profile_tokens() {
                 if (date >= month_start) { month_cost += cost; a_mc[a] += cost }
             }
         }
+        # Account the profile was logged in to at time t: the latest event at or
+        # before it (binary search over ev_ts, sorted).
+        function account_at(t,    lo, hi, mid) {
+            lo = 0; hi = n_ev
+            while (lo < hi) { mid = int((lo + hi + 1) / 2); if (ev_ts[mid] <= t) lo = mid; else hi = mid - 1 }
+            return (lo > 0) ? ev_acct[lo] : ""
+        }
+        function add_event(t, acct,    j) {
+            j = ++n_ev
+            while (j > 1 && ev_ts[j - 1] > t) { ev_ts[j] = ev_ts[j - 1]; ev_acct[j] = ev_acct[j - 1]; j-- }
+            ev_ts[j] = t; ev_acct[j] = acct
+        }
         END {
+            # Claude Code writes the same session-owner for the whole life of a session,
+            # even after a /login (inside it or elsewhere), while every running session
+            # of the profile then uses the new login. The login timeline: each session
+            # start on its owner, and each /login on the account the next session started
+            # on (before the next /login), or the current login after the last one.
+            if (nl > 0) {
+                for (s in s_start) add_event(s_start[s], s_own[s])
+                for (i = 1; i <= nl; i++) {
+                    nxt = ""
+                    for (s in s_start)
+                        if (s_start[s] > l_ts[i] && (i == nl || s_start[s] < l_ts[i + 1]) && (nxt == "" || s_start[s] < s_start[nxt])) nxt = s
+                    acct = (nxt != "") ? s_own[nxt] : ((i == nl && own != "-") ? own : "")
+                    if (acct != "") add_event(l_ts[i], acct)
+                }
+                # First /login after each session started: before it the owner holds.
+                for (s in s_start)
+                    for (i = 1; i <= nl; i++) if (l_ts[i] > s_start[s]) { first_login[s] = l_ts[i]; break }
+            }
             for (k in best) tally(best[k])
             for (i = 1; i <= n_loose; i++) tally(loose[i])
 
@@ -410,6 +464,7 @@ count_profile_tokens() {
                 printf "ACCT %s %d %d %d %d %.2f %.2f %.2f %s %s\n", (a == "?" ? own : a), a_week[a] + 0, a_month[a] + 0, a_msgs[a] + 0, a_nsess[a] + 0, a_day_cost[a, today] + 0, a_wc[a] + 0, a_mc[a] + 0, d1, d2
             }
         }' > "$out_file" 2>/dev/null || true
+    rm -f "$logins"
 
     merge_ledger "$proj_dir" "$out_file" "$own_acct"
 }
@@ -417,7 +472,10 @@ count_profile_tokens() {
 # Usage: merge_ledger <projects_dir> <out_file> [account]
 # Folds the run's "LEDGER date tokens cost account" lines into the profile's ledger,
 # keeping the larger value per day and account (a day only shrinks when its
-# transcripts get deleted), then replaces them in out_file with YEAR_TOKENS /
+# transcripts get deleted). A day of the last LEDGER_RECOMPUTE_DAYS that the run
+# counted takes the run's accounts as they are: its transcripts all still exist
+# (Claude Code deletes them after 30 days), and a corrected attribution must be able
+# to take tokens away from an account. Then replaces them in out_file with YEAR_TOKENS /
 # YEAR_COST and one "ACCTYEAR <uuid> <tokens> <cost>" line per account.
 # Ledger lines: "date tokens cost account". account "?" = rows with no session-owner,
 # billed to the profile's current account. Lines of three fields predate accounts:
@@ -428,14 +486,20 @@ merge_ledger() {
     local ledger="${LEDGER_ROOT}${proj_dir}.tsv"
     local merged="$out_file.ledger"
     if mkdir -p "$(dirname "$ledger")" 2>/dev/null; then
-        { [ -f "$ledger" ] && cat "$ledger"; grep '^LEDGER ' "$out_file" | cut -d' ' -f2-; } \
-            | awk '$1 ~ /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/ {
+        { [ -f "$ledger" ] && sed 's/^/L /' "$ledger"; grep '^LEDGER ' "$out_file" | cut -d' ' -f2- | sed 's/^/R /'; } \
+            | awk -v recent="$(date -d "-${LEDGER_RECOMPUTE_DAYS} days" +%Y-%m-%d)" '
+            $2 ~ /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/ { src = $1; $1 = ""; $0 = substr($0, 2)
+                if (src == "R") run_day[$1] = 1
+                lines[++n] = src " " $0 }
+            END { for (i = 1; i <= n; i++) { $0 = lines[i]; src = $1; $1 = ""; $0 = substr($0, 2)
+                if (src == "L" && NF >= 4 && $1 >= recent && ($1 in run_day)) continue
                 a = (NF >= 4) ? $4 : "*"
                 k = $1 " " a
                 if ($2 + 0 > tok[k] + 0) tok[k] = $2 + 0
                 if ($3 + 0 > cost[k] + 0) cost[k] = $3 + 0
                 seen[k] = 1
-            } END { for (k in seen) { split(k, p, " "); printf "%s %d %.4f%s\n", p[1], tok[k], cost[k], (p[2] == "*" ? "" : " " p[2]) } }' \
+            }
+            for (k in seen) { split(k, p, " "); printf "%s %d %.4f%s\n", p[1], tok[k], cost[k], (p[2] == "*" ? "" : " " p[2]) } }' \
             | sort > "$merged" && mv -f "$merged" "$ledger.tmp.$$" && mv -f "$ledger.tmp.$$" "$ledger"
     fi
     local src="$ledger"
@@ -570,12 +634,18 @@ access_token() {
         -H "User-Agent: claude-cli/${CLAUDE_VERSION} (external, cli)" \
         -d "$(jq -n --arg rt "$refresh_token" --arg cid "$OAUTH_CLIENT_ID" \
               '{grant_type: "refresh_token", refresh_token: $rt, client_id: $cid}')" \
-        "$OAUTH_TOKEN_URL" 2>/dev/null || echo '{}')
+        "$OAUTH_TOKEN_URL" 2>/dev/null) || resp=""
 
     new_token=$(echo "$resp" | jq -r '.access_token // ""' 2>/dev/null || echo "")
     if [ -z "$new_token" ]; then
-        jq -n --arg fp "$fp" --argjson at "$now" \
-            '{fingerprint: $fp, failed_at: $at}' > "$state_file" 2>/dev/null || true
+        # Only a reply from the endpoint says anything about the refresh token.
+        # No reply at all (network not up yet at boot, 03/12/2026) must not put
+        # it on the backoff, or the profile stays frozen for an hour once the
+        # access token expires.
+        if [ -n "$resp" ]; then
+            jq -n --arg fp "$fp" --argjson at "$now" \
+                '{fingerprint: $fp, failed_at: $at}' > "$state_file" 2>/dev/null || true
+        fi
         printf '%s' "$token"
         return
     fi

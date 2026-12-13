@@ -15,6 +15,11 @@
 --
 --   panel.render(tree) / panel.close()
 --   panel.setNeedsFrameTick(b)   onFrameTick(deltaMs) every frame while true
+--
+-- The same script is the plugin's desktop widget (desktop and lock screen): there
+-- the host is desktopWidget, the widget draws its own background at a fixed width,
+-- it is "open" while visible (onSuspend / onResume) and has no settings, close
+-- button, tooltips or hover (the lock screen cannot use them).
 
 -- Column title: the left_label / right_label setting, or "Pro 1" / "Pro 2".
 local function accountTitle(index)
@@ -34,7 +39,14 @@ local formatTokens, formatCost = shared.formatTokens, shared.formatCost
 local paceLabel, paceColor = shared.paceLabel, shared.paceColor
 local round = shared.round
 
-local ACCENT = "primary"
+-- Both globals exist in every entry and neither call fails, so the host is told
+-- apart by "accent": a [[desktop_widget]] setting (default "primary") that the
+-- panel does not have.
+local ACCENT = noctalia.getConfig("accent")
+local isDesktop = ACCENT ~= nil
+local host = isDesktop and desktopWidget or panel
+local PANEL_W = 600 -- the [[panel]] width, drawn by the widget itself on the desktop
+if type(ACCENT) ~= "string" or ACCENT == "" then ACCENT = "primary" end
 local FRAME_MS = 16 -- ~60 fps redraw while open, like the native QML animation
 local COLUMN_W = 276 -- two equal columns in the 600 px panel
 local TAU = math.pi * 2
@@ -54,6 +66,10 @@ local frameSeq = 0
 local KEEP_FRAMES = 30 -- ~0.5 s: never delete a frame the async decoder may still read
 local gauges = {} -- per-gauge animation state, keyed "<side>:<window id>"
 local outDir = nil
+-- Frame files are shared by path, so each running copy (panel, desktop, lock
+-- screen on every output) writes under its own prefix.
+math.randomseed(os.time() + math.floor((os.clock() % 1) * 1e6))
+local INSTANCE = isDesktop and string.format("d%x", math.random(1, 0x7fffffff)) or "p"
 
 -- The tree is rebuilt only when what it shows changes (data, hover, the minute,
 -- settings). Between those, each frame swaps just the gauge images into the cached
@@ -251,7 +267,8 @@ local function gaugeImage(key, w, h, percent, role, charging)
   g.charging = charging
   local liquid = ring.color(role, nil, false)
   local background = ring.color("surface_container_highest", "surface_container", true)
-  local name = `tungsten-claudecode-{safeKey(key)}`
+  local name = `tungsten-claudecode-{INSTANCE}-{safeKey(key)}`
+  g.name = name
   local path = `{dir}/{name}-{frameSeq}.svg`
   local svg = gaugeSvg(g, liquid, background, charging, true)
   if not noctalia.writeFile(path, svg) then
@@ -295,6 +312,12 @@ end
 
 local function header()
   local loading = type(status) == "table" and status.state == "loading"
+  if isDesktop then
+    return ui.row({ gap = 10, align = "center" }, {
+      ui.glyph({ name = loading and "loader-2" or "robot", size = 22, color = ACCENT }),
+      ui.label({ text = noctalia.tr("title"), fontSize = 16, fontWeight = "bold", flexGrow = 1 }),
+    })
+  end
   return ui.row({ gap = 10, align = "center" }, {
     ui.glyph({ name = "robot", size = 22, color = ACCENT }),
     ui.label({ text = noctalia.tr("title"), fontSize = 16, fontWeight = "bold", flexGrow = 1 }),
@@ -398,7 +421,7 @@ local function miniChart(side, daily, dailyCosts, rate, scaleMax)
     if isHover then fill = isToday and `{ACCENT}/0.75` or "on_surface/0.35" end
     table.insert(cols, ui.column({
       key = `day-{side}-{i}`, flexGrow = 1, gap = 3, align = "center",
-      onHover = function(state)
+      onHover = not isDesktop and function(state)
         if state == "true" then
           hovered = { side = side, day = i }
         elseif hoverDay == i then
@@ -407,7 +430,7 @@ local function miniChart(side, daily, dailyCosts, rate, scaleMax)
           return
         end
         render()
-      end,
+      end or nil,
     }, {
       ui.column({ height = barH, justify = "end", align = "center" }, {
         ui.box({ width = isHover and 16 or 12, height = h, radius = 3, fill = fill }),
@@ -530,8 +553,17 @@ end
 
 -- ── render ──────────────────────────────────────────────────────────────────
 
+-- The panel host gives the tree its size and surface; the desktop widget draws both.
+local function rootColumn(children)
+  if isDesktop then
+    return ui.column({ width = PANEL_W, padding = 18, gap = 12, align = "stretch",
+      fill = "surface/0.92", radius = 16 }, children)
+  end
+  return ui.column({ flexGrow = 1, gap = 12, align = "stretch" }, children)
+end
+
 local function notice(glyph, text)
-  panel.render(ui.column({ flexGrow = 1, gap = 12, align = "stretch" }, {
+  host.render(rootColumn({
     header(),
     card({
       ui.row({ gap = 8, align = "center" }, {
@@ -563,7 +595,7 @@ function render()
       local img = gaugeImage(slot.key, slot.w, slot.h, slot.percent, slot.role, slot.charging)
       if img then slot.rows[1] = img end
     end
-    panel.render(cached.root)
+    host.render(cached.root)
     return
   end
   buildSlots = {}
@@ -588,10 +620,10 @@ function render()
   if all then table.insert(body, all) end
   local strip = machinesStrip(left, right)
   if strip then table.insert(body, strip) end
-  local root = ui.column({ flexGrow = 1, gap = 12, align = "stretch" }, body)
+  local root = rootColumn(body)
   cached.key, cached.root, cached.slots = key, root, buildSlots
   buildSlots = nil
-  panel.render(root)
+  host.render(root)
 end
 
 -- ── wiring ──────────────────────────────────────────────────────────────────
@@ -606,26 +638,48 @@ noctalia.state.watch("status", function(value)
   render()
 end)
 
+-- Delete the frames this copy may still have on disk.
+local function removeFrames()
+  local dir = outDir
+  if not dir then return end
+  for _, g in gauges do
+    if g.name then
+      for seq = math.max(0, frameSeq - KEEP_FRAMES), frameSeq do
+        pcall(noctalia.removeFile, `{dir}/{g.name}-{seq}.svg`)
+      end
+    end
+  end
+end
+
 function onOpen(_context)
   isOpen = true
   hovered = nil
   clock, sinceDraw = 0, 0
+  removeFrames()
   gauges = {} -- levels rise from empty on every open
   cached.key = nil
   usage = noctalia.state.get("usage")
   status = noctalia.state.get("status")
-  panel.setNeedsFrameTick(true)
+  host.setNeedsFrameTick(true)
   render()
 end
 
 function onClose()
   isOpen = false
-  panel.setNeedsFrameTick(false)
+  host.setNeedsFrameTick(false)
+end
+
+-- Desktop widget: hidden (another workspace, screen locked or unlocked…) / shown.
+function onSuspend() onClose() end
+function onResume() onOpen() end
+function onExit()
+  onClose()
+  removeFrames()
 end
 
 function onFrameTick(deltaMs)
   if not isOpen then
-    panel.setNeedsFrameTick(false)
+    host.setNeedsFrameTick(false)
     return
   end
   local dt = tonumber(deltaMs) or 16
@@ -642,5 +696,8 @@ function onFrameTick(deltaMs)
 end
 
 function update()
+  cached.key = nil -- settings changed
   render()
 end
+
+if isDesktop then onOpen() end

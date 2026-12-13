@@ -63,15 +63,18 @@ run_script() {
 # Without msgId the line carries no message.id, like the fixtures written before dedup.
 make_jsonl_line() {
     local date="$1" model="$2" inp="$3" out="$4" cr="$5" cw="$6" sess="$7" msg_id="${8:-}"
-    local id_field=""
+    local id_field="" ts="$1"
+    # A date alone is noon; "YYYY-MM-DDTHH:MM:SS" sets the time.
+    [[ "$ts" == *T* ]] || ts="${ts}T12:00:00"
+    date="$ts"
     [ -n "$msg_id" ] && id_field="\"id\":\"${msg_id}\","
-    printf '{"type":"assistant","timestamp":"%sT12:00:00Z","sessionId":"%s","message":{%s"model":"%s","usage":{"input_tokens":%d,"output_tokens":%d,"cache_read_input_tokens":%d,"cache_creation_input_tokens":%d}}}\n' \
+    printf '{"type":"assistant","timestamp":"%sZ","sessionId":"%s","message":{%s"model":"%s","usage":{"input_tokens":%d,"output_tokens":%d,"cache_read_input_tokens":%d,"cache_creation_input_tokens":%d}}}\n' \
         "$date" "$sess" "$id_field" "$model" "$inp" "$out" "$cr" "$cw"
 }
 
 # The rows cache for a test env's default profile.
 rows_cache_dir() {
-    echo "$1/.cache/noctalia-claudecode/rows-v2$1/.claude/projects"
+    echo "$1/.cache/noctalia-claudecode/rows-v3$1/.claude/projects"
 }
 
 # ============================================================
@@ -1386,6 +1389,34 @@ assert_eq "$(by45 acct-b week_sessions)" "2" "sessions are counted per account"
 assert_eq "$(by45 acct-a year_tokens)" "988" "a pre-account ledger day keeps only what the accounts do not cover"
 assert_eq "$(echo "$JSON45" | jq -r .year_tokens)" "2000" "the year total does not shrink"
 assert_eq "$(echo "$JSON45" | jq -r .week_tokens)" "1113" "the totals still add every row once"
+
+# ============================================================
+echo ""
+echo "=== Test 46: a /login typed in a session moves the rest of it to the new account ==="
+# ============================================================
+ENV46=$(setup_env "test46")
+P46="$ENV46/.claude/projects/test-project"
+echo '{"oauthAccount":{"accountUuid":"acct-a"}}' > "$ENV46/.claude.json"
+login46() { printf '{"display":"/login","timestamp":%s,"project":"/x","sessionId":"%s"}\n' "$(date -u -d "${TODAY}T$1Z" +%s%3N)" "$2"; }
+{ owner45 acct-a s1; make_jsonl_line "${TODAY}T09:00:00" "claude-opus-4-20250514" 1 0 0 0 s1 m1
+  make_jsonl_line "${TODAY}T11:00:00" "claude-opus-4-20250514" 10 0 0 0 s1 m2; } > "$P46/a.jsonl"
+{ owner45 acct-b s2; make_jsonl_line "${TODAY}T10:30:00" "claude-opus-4-20250514" 100 0 0 0 s2 m3
+  make_jsonl_line "${TODAY}T12:00:00" "claude-opus-4-20250514" 1000 0 0 0 s2 m4; } > "$P46/b.jsonl"
+# s3 runs across the /login typed in s1: it follows the machine's login, not its owner.
+{ owner45 acct-a s3; make_jsonl_line "${TODAY}T08:00:00" "claude-opus-4-20250514" 5 0 0 0 s3 m5
+  make_jsonl_line "${TODAY}T10:45:00" "claude-opus-4-20250514" 10000 0 0 0 s3 m6; owner45 acct-a s3; } > "$P46/c.jsonl"
+{ echo '{"display":"bonjour","timestamp":1,"sessionId":"s1"}'; login46 10:00:00 s1; login46 11:30:00 s2; } > "$ENV46/.claude/history.jsonl"
+L46="$ENV46/.local/state/noctalia-claudecode/ledger-v1$ENV46/.claude/projects.tsv"
+OLD46=$(date -d "-60 days" +%Y-%m-%d)
+mkdir -p "$(dirname "$L46")"
+printf '%s 50000 0.0000 acct-b\n%s 7 0.0000 acct-b\n' "$TODAY" "$OLD46" > "$L46"
+JSON46=$(HOME="$ENV46" XDG_STATE_HOME="$ENV46/.local/state" PATH="$TMPDIR_ROOT:$PATH" bash "$SCRIPT" --json 2>/dev/null)
+by46() { echo "$JSON46" | jq -r --arg a "$1" --arg f "$2" '.profile_data[] | select(.name == "default") | .by_account[] | select(.account == $a) | .[$f]'; }
+assert_eq "$(by46 acct-a week_tokens)" "1006" "before the /login and after the last one (current login)"
+assert_eq "$(by46 acct-b week_tokens)" "10110" "after a /login: the account the next session started on, in every running session"
+assert_eq "$(grep -c "^$TODAY .* acct-b\$" "$L46")" "1" "a recent ledger day is recomputed, not kept at its max"
+assert_eq "$(grep "^$TODAY .* acct-b\$" "$L46" | cut -d' ' -f2)" "10110" "the over-billed account goes down"
+assert_eq "$(grep -c "^$OLD46 7 " "$L46")" "1" "an old ledger day is kept"
 
 # ============================================================
 echo ""
