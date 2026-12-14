@@ -20,6 +20,10 @@ local SHARDS = {
 }
 
 local function num(v) return string.format("%.2f", v) end
+local fmt = string.format
+-- One "x y" pair per call: the film and the puddle are made of many points, built
+-- every frame, and a script call has a CPU budget (see FRAME_BUDGET_MS in panel.luau).
+local function pt(x, y) return fmt("%.1f %.1f", x, y) end
 local function rnd(a, b) return a + math.random() * (b - a) end
 
 -- Room the overflow needs around the gauge: sides, top, bottom. The sides stay
@@ -185,8 +189,8 @@ local function filmPath(st)
     for _, side in { -1, 1 } do
       local x, y, nx, ny = edge(st, q, side)
       local th = film(st, q, side)
-      table.insert(outer[side], `{num(x + nx * th)} {num(y + ny * th)}`)
-      table.insert(inner[side], `{num(x - nx * 0.8)} {num(y - ny * 0.8)}`)
+      table.insert(outer[side], pt(x + nx * th, y + ny * th))
+      table.insert(inner[side], pt(x - nx * 0.8, y - ny * 0.8))
     end
     d += step
   end
@@ -230,7 +234,7 @@ function M.under(st, col)
     for i = 0, 36 do
       local a = i / 36 * math.pi * 2
       local k = 1 + 0.05 * math.sin(a * 3 + t * 1.7) + 0.04 * math.sin(a * 5 - t * 1.3)
-      table.insert(pts, `{num(R + math.cos(a) * rx * k)} {num(F + math.sin(a) * ry * k)}`)
+      table.insert(pts, pt(R + math.cos(a) * rx * k, F + math.sin(a) * ry * k))
     end
     table.insert(parts, `<path d="M{table.concat(pts, " L")}Z" fill="{col}"/>`)
     table.insert(parts, `<ellipse cx="{num(R - rx * 0.3)}" cy="{num(F - ry * 0.35)}" rx="{num(rx * 0.28)}" ry="{num(ry * 0.22)}" fill="#ffffff" fill-opacity="0.18"/>`)

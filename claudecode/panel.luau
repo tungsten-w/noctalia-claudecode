@@ -58,14 +58,31 @@ local status = noctalia.state.get("status")
 local isOpen = false
 local hovered = nil -- { side = "left"|"right", day = 1..7 } while over a daily bar
 local clock = 0 -- ms since the panel opened
-local sinceDraw = 0
 -- Every frame is written under a new file name. Since Noctalia 5.6.0-r6532
 -- (texture sharing, 28/11/2026) a texture is shared by path, so the two
 -- alternating names used before kept showing the first frames loaded: the
 -- liquid stayed empty and the bubbles froze. Old frames are deleted.
 local frameSeq = 0
-local KEEP_FRAMES = 30 -- ~0.5 s: never delete a frame the async decoder may still read
+local KEEP_FRAMES = 30 -- per gauge (>= 0.5 s): never delete a frame the async decoder may still read
 local gauges = {} -- per-gauge animation state, keyed "<side>:<window id>"
+-- Noctalia stops a script call after 25 ms of CPU and, after five such calls in a
+-- minute, disables the panel until it is reloaded (script_runtime.cpp kCallBudget).
+-- Building an SVG costs a few ms (more for an overflowing gauge) and the GC can add
+-- as much again. So each gauge keeps its own frame clock (a new frame every
+-- FRAME_MS) and one call writes at most MAX_WRITES frames, and none once
+-- FRAME_BUDGET_MS is spent: the work spreads over the ticks (the compositor sends
+-- one per refresh) and a gauge left out keeps its frame and goes first next time.
+local FRAME_BUDGET_MS = 6
+local MAX_WRITES = 2
+local HEAVY_MS = 12 -- a call this long (GC, busy CPU) leaves one write per call…
+local calm = 0 -- …for this many ms of animation clock
+local callStart = nil -- os.clock() at the start of the current call
+local written = 0 -- gauge frames written in the current render
+local rotation = 0
+local function overBudget()
+  return written >= (calm > 0 and 1 or MAX_WRITES)
+    or (written > 0 and callStart ~= nil and (os.clock() - callStart) * 1000 > FRAME_BUDGET_MS)
+end
 local outDir = nil
 -- Frame files are shared by path, so each running copy (panel, desktop, lock
 -- screen on every output) writes under its own prefix.
@@ -273,6 +290,7 @@ end
 local function safeKey(key) return (tostring(key):gsub("[^%w_-]", "_")) end
 
 -- Write the gauge's current frame; nil when it cannot be written.
+local gaugeView
 local function gaugeImage(key, w, h, percent, role, charging, spill)
   local dir = frameDir()
   if not dir then return nil end
@@ -288,6 +306,15 @@ local function gaugeImage(key, w, h, percent, role, charging, spill)
   local name = `tungsten-claudecode-{INSTANCE}-{safeKey(key)}`
   g.name = name
   local path = `{dir}/{name}-{frameSeq}.svg`
+  -- Keep the current frame when the budget is spent (unless the frame's size
+  -- changed), or when this frame number is already written: a file is never
+  -- rewritten under the same name (textures are shared by path).
+  local due = not g.drawnAt or clock - g.drawnAt >= FRAME_MS
+  if g.path and g.pathOv == (g.ov ~= nil) and (path == g.path or not due or overBudget()) then
+    return gaugeView(g, key, w, h)
+  end
+  written += 1
+  g.drawnAt = clock
   local svg = gaugeSvg(g, liquid, background, charging, true)
   if not noctalia.writeFile(path, svg) then
     -- Runtime dir not writable: fall back to the plugin data dir for good.
@@ -298,18 +325,23 @@ local function gaugeImage(key, w, h, percent, role, charging, spill)
     path = `{data}/{name}-{frameSeq}.svg`
     if not noctalia.writeFile(path, svg) then return nil end
   end
-  if frameSeq >= KEEP_FRAMES then
-    noctalia.removeFile(`{dir}/{name}-{frameSeq - KEEP_FRAMES}.svg`)
-  end
+  g.files = g.files or {}
   if path ~= g.path then
-    g.prevPath, g.path = g.path, path
+    g.prevPath, g.path, g.pathOv = g.path, path, g.ov ~= nil
+    table.insert(g.files, path)
+    if #g.files > KEEP_FRAMES then noctalia.removeFile(table.remove(g.files, 1)) end
   end
-  -- Double buffer. Since Noctalia 5.6 (async texture cache, 20/11/2026) an image
-  -- whose path changes is blank until the new file is decoded, which made the
-  -- gauges blink. The lower image holds the previous frame: the upper image
-  -- still holds that file, so it comes straight from the cache, and it shows
-  -- through while the new frame decodes. The lower image is listed first so it
-  -- takes its lease before the upper one lets go of the file.
+  return gaugeView(g, key, w, h)
+end
+
+-- Double buffer. Since Noctalia 5.6 (async texture cache, 20/11/2026) an image
+-- whose path changes is blank until the new file is decoded, which made the
+-- gauges blink. The lower image holds the previous frame: the upper image
+-- still holds that file, so it comes straight from the cache, and it shows
+-- through while the new frame decodes. The lower image is listed first so it
+-- takes its lease before the upper one lets go of the file.
+gaugeView = function(g, key, w, h)
+  local path = g.path
   if g.ov then
     -- Overflowing, the frame is larger than the gauge (margins for the film,
     -- puddle and bubbles): the block widens by the side margins, the frame is
@@ -401,7 +433,7 @@ local function gaugeBlock(side, w, big, charging, weekOut)
   local role = blocked and WEEK_OUT_RED or paceColor(w.status, ACCENT)
   local percent = blocked and math.max(100, weekOut.percent) or w.percent
   local gw, gh = big and 88 or 52, big and 136 or 100
-  -- A gauge at 100 % overflows (a used-up week makes the session one full too).
+-- A gauge at 100 % overflows (a used-up week makes the session one full too).
   local spill = (tonumber(percent) or 0) >= 100 and (blocked or not w.stale)
   local slot = { key = `{side}:{w.id}`, w = gw, h = gh, percent = percent, role = role, charging = charging, spill = spill }
   local img = gaugeImage(slot.key, gw, gh, percent, role, charging, spill)
@@ -448,7 +480,7 @@ end
 local function miniChart(side, daily, dailyCosts, rate, scaleMax)
   if type(daily) ~= "table" then daily = {} end
   if type(dailyCosts) ~= "table" then dailyCosts = {} end
-  -- Both columns share one scale (scaleMax) so bar heights compare across accounts.
+-- Both columns share one scale (scaleMax) so bar heights compare across accounts.
   local maxVal = math.max(1, tonumber(scaleMax) or 0)
   for _, v in daily do maxVal = math.max(maxVal, tonumber(v) or 0) end
   local labels = {}
@@ -626,7 +658,16 @@ local function notice(glyph, text)
   }))
 end
 
+local renderNow
 function render()
+  local outer = callStart
+  callStart = outer or os.clock()
+  written = 0
+  renderNow()
+  callStart = outer
+end
+
+renderNow = function()
   if not isOpen then return end
 
   if type(status) == "table" and status.available == false then
@@ -643,7 +684,10 @@ function render()
   local key = `{tostring(usage)}|{tostring(status)}|{left}|{right}|{os.date("%H:%M")}|`
     .. (hovered and `{hovered.side}{hovered.day}` or "")
   if key == cached.key and cached.root then
-    for _, slot in cached.slots do
+    local n = #cached.slots
+    rotation = n > 0 and (rotation % n) + 1 or 0
+    for i = 0, n - 1 do
+      local slot = cached.slots[(rotation + i - 1) % n + 1]
       local img = gaugeImage(slot.key, slot.w, slot.h, slot.percent, slot.role, slot.charging, slot.spill)
       if img then slot.rows[1] = img end
     end
@@ -690,24 +734,29 @@ noctalia.state.watch("status", function(value)
   render()
 end)
 
--- Delete the frames this copy may still have on disk.
-local function removeFrames()
-  local dir = outDir
-  if not dir then return end
+-- Frames of the previous opening: on reopening, the host shows the last tree for a
+-- moment and still loads its images, so they are deleted half a second later.
+local stale = {}
+
+local function removeStale()
+  for _, f in stale do pcall(noctalia.removeFile, f) end
+  stale = {}
+end
+
+-- Hand the frames this copy has on disk over to `stale`.
+local function retireFrames()
   for _, g in gauges do
-    if g.name then
-      for seq = math.max(0, frameSeq - KEEP_FRAMES), frameSeq do
-        pcall(noctalia.removeFile, `{dir}/{g.name}-{seq}.svg`)
-      end
-    end
+    for _, f in g.files or {} do table.insert(stale, f) end
+    g.files = {}
   end
 end
 
 function onOpen(_context)
   isOpen = true
   hovered = nil
-  clock, sinceDraw = 0, 0
-  removeFrames()
+  clock = 0
+  retireFrames()
+  frameSeq += 1 -- the frames just deleted are never written again under the same name
   gauges = {} -- levels rise from empty on every open
   cached.key = nil
   usage = noctalia.state.get("usage")
@@ -726,7 +775,8 @@ function onSuspend() onClose() end
 function onResume() onOpen() end
 function onExit()
   onClose()
-  removeFrames()
+  retireFrames()
+  removeStale()
 end
 
 function onFrameTick(deltaMs)
@@ -734,17 +784,22 @@ function onFrameTick(deltaMs)
     host.setNeedsFrameTick(false)
     return
   end
+  callStart = os.clock()
   local dt = tonumber(deltaMs) or 16
   clock += dt
-  sinceDraw += dt
+  local due = next(gauges) == nil
   for _, g in gauges do
     stepGauge(g, dt, true)
+    if not g.drawnAt or clock - g.drawnAt >= FRAME_MS then due = true end
   end
-  if sinceDraw >= FRAME_MS then
-    sinceDraw = 0
+  if due then
     frameSeq += 1
     render()
   end
+  if clock > 500 and #stale > 0 then removeStale() end
+  calm = math.max(0, calm - dt)
+  if (os.clock() - callStart) * 1000 > HEAVY_MS then calm = 500 end
+  callStart = nil
 end
 
 function update()
