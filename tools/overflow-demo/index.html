@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fiole qui déborde</title>
+<meta name="claude:search" content="Maquette animée d'une jauge liquide en forme de fiole qui déborde quand la limite hebdomadaire est atteinte. Le liquide rouge monte, coule le long des parois, goutte et forme une flaque entourée d'éclats de verre, tandis que des bulles s'envolent. On peut rejouer la transition, mettre en pause et changer la vitesse, et voir la jauge en taille réelle dans un panneau d'usage.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Comfortaa:wght@500;700&family=Nunito:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#121a22;--card:#1b2631;--track:#2b3e50;--ink:#e6edf3;--mute:#8b9bab;--red:#e5484d;--pink:#ff4d6a}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Nunito,system-ui,sans-serif;overflow-x:clip}
+main{max-width:1240px;margin:0 auto;padding:28px 20px 48px}
+h1{font:700 clamp(32px,5vw,48px)/1.05 Comfortaa,sans-serif;margin:0 0 10px}
+h2{font:700 22px/1.2 Comfortaa,sans-serif;margin:0 0 12px}
+p{margin:0 0 12px;max-width:68ch}
+.lead{color:var(--mute);font-size:17px}
+.top{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:24px;margin-top:22px;align-items:stretch}
+@media(max-width:820px){.top{grid-template-columns:minmax(0,1fr)}}
+.stage{background:radial-gradient(ellipse at 50% 35%,#1f2c39,#121a22 70%);border-radius:28px;display:grid;place-items:center;min-height:520px;padding:12px}
+#big{width:min(100%,430px);height:auto;aspect-ratio:168/230}
+.side{display:flex;flex-direction:column;gap:18px}
+.card{background:var(--card);border-radius:22px;padding:18px 20px}
+.ctl{display:flex;flex-wrap:wrap;gap:10px}
+button,select{font:600 15px Nunito,sans-serif;min-height:44px;padding:0 18px;border-radius:14px;border:0;background:var(--track);color:var(--ink);cursor:pointer}
+button.main{background:var(--red);color:#fff}
+button:focus-visible,select:focus-visible{outline:3px solid #fff;outline-offset:2px}
+.phase{color:var(--mute);font-size:14px;margin:12px 0 0}
+.phase b{color:var(--ink)}
+.panel .head{display:flex;gap:8px;align-items:baseline;font-family:Comfortaa,sans-serif}
+.panel .head b{font-size:15px}.panel .head span{font-size:11px;color:var(--mute)}
+.blocks{display:flex;justify-content:center;align-items:flex-end;gap:6px;margin-top:12px}
+.blk{display:flex;flex-direction:column;align-items:center;gap:3px;text-align:center}
+.blk.big{flex-grow:3}.blk.small{flex-grow:2}
+.vialbox{width:88px;height:136px;position:relative}
+#small{position:absolute;left:-40px;top:-30px;width:168px;height:230px;overflow:visible}
+.pct{font:700 20px Comfortaa,sans-serif;color:var(--red)}
+.small .pct{font-size:15px;color:var(--pink)}
+.lab{font-size:11px;color:var(--mute)}.warn{font-size:10px;color:var(--red)}.cd{font-size:11px}
+.vialbox+.pct{margin-top:40px}
+.how{margin-top:28px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:16px}
+.how .card p{font-size:15px;color:#c9d4de;margin:0}
+.how h3{font:700 16px Comfortaa,sans-serif;margin:0 0 6px;color:var(--ink)}
+.note{color:var(--mute);font-size:13px;margin-top:18px}
+</style>
+</head>
+<body>
+<main>
+<h1>La fiole qui déborde</h1>
+<p class="lead">Quand la semaine est à 100 %, la fiole 5 h se remplit de rouge, le liquide passe par-dessus le bord, coule le long des parois et goutte en flaque. Maquette seulement : rien n'est encore branché dans le plugin.</p>
+
+<div class="top">
+  <div class="stage"><svg id="big" viewBox="-40 -30 168 230" role="img" aria-label="Fiole rouge qui déborde"></svg></div>
+  <div class="side">
+    <div class="card">
+      <h2>Commandes</h2>
+      <div class="ctl">
+        <button class="main" id="replay">Rejouer le passage à 100 %</button>
+        <button id="pause">Pause</button>
+        <select id="speed" aria-label="Vitesse"><option value="0.5">Vitesse 0,5×</option><option value="1" selected>Vitesse 1×</option><option value="2">Vitesse 2×</option></select>
+      </div>
+      <p class="phase" id="phase"></p>
+    </div>
+    <div class="card panel">
+      <div class="head"><b>W</b><span>Claude Pro · pro2</span></div>
+      <div class="blocks">
+        <div class="blk big">
+          <div class="vialbox"><svg id="small" viewBox="-40 -30 168 230" aria-hidden="true"></svg></div>
+          <div class="pct">100%</div><div class="lab">Session 5h</div><div class="warn">week used up</div><div class="cd">in 1d 14h</div><div class="lab">(Tue 16:00)</div>
+        </div>
+        <div class="blk small">
+          <svg width="52" height="100" viewBox="0 0 52 100" aria-hidden="true"><rect width="52" height="100" rx="26" fill="#ff4d6a"/><circle cx="20" cy="70" r="3" fill="#fff" opacity=".4"/></svg>
+          <div class="pct">100%</div><div class="lab">Week</div><div class="cd">in 1d 14h</div>
+        </div>
+      </div>
+      <p class="note">Le panneau en taille réelle (88 × 136 px), avec les libellés de la version actuelle.</p>
+    </div>
+  </div>
+</div>
+
+<div class="how">
+  <div class="card"><h3>Dessin</h3><p>Chaque image est un SVG fait de path, circle et ellipse, sans filtre : la même méthode que gaugeSvg dans panel.luau, rendue par librsvg.</p></div>
+  <div class="card"><h3>Place</h3><p>Le débordement sort de la fiole : l'image devrait gagner une marge (environ 40 px de chaque côté, 30 au-dessus et 40 en dessous) ; les libellés descendent d'autant pour laisser la flaque et les éclats au sol.</p></div>
+  <div class="card"><h3>Déroulé</h3><p>Montée jusqu'au plein et virage au rouge, puis le film coule le long du bord, enfin des gouttes en boucle. À la première goutte, la fiole se fêle et des éclats de verre glissent au sol ; une partie des bulles s'échappe par le haut. Le passage ne se joue qu'une fois, au moment où la semaine atteint 100 %.</p></div>
+</div>
+</main>
+
+<script>
+{
+const R=44,W=88,H=136,LS=H-2*R,ARC=Math.PI*R/2,TOT=2*ARC+LS,FLOOR=H+24;
+const SHARDS=[{x:-24,y:2,r:-20,p:"0,-4 5,-1 3,3 -3,2"},{x:-11,y:5,r:35,p:"0,-3 3,1 -2,2"},{x:104,y:1,r:15,p:"-2,-5 4,-2 3,3 -4,2"},{x:116,y:5,r:-40,p:"0,-2.5 3,1 -1.5,2"},{x:95,y:7,r:60,p:"-1,-2 2,0 0,2"}];
+const RED=[229,72,77],BLUE=[137,180,250],F0=.14;
+const big=document.getElementById('big'),small=document.getElementById('small'),phaseEl=document.getElementById('phase');
+const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const n=v=>v.toFixed(2),rnd=(a,b)=>a+Math.random()*(b-a);
+const mix=(a,b,k)=>`rgb(${a.map((v,i)=>Math.round(v+(b[i]-v)*k)).join(',')})`;
+const ease=k=>k<.5?2*k*k:1-(-2*k+2)**2/2;
+
+// Point on the vial's outline, s along it from the top centre, side -1 left / +1 right.
+function edge(s,side){
+  if(s<ARC){const a=s/R;return[R+side*R*Math.sin(a),R-R*Math.cos(a),side*Math.sin(a),-Math.cos(a)]}
+  s-=ARC;if(s<LS)return[R+side*R,R+s,side,0];
+  s-=LS;const a=Math.min(s/R,Math.PI/2);return[R+side*R*Math.cos(a),R+LS+R*Math.sin(a),side*Math.cos(a),Math.sin(a)];
+}
+
+let t,last,paused=false,speed=1,S;
+function reset(){
+  t=0;S={pend:0,rk:9,air:[],shardT:null,reach:0,bumps:{'-1':[],'1':[]},next:{'-1':.4,'1':.9},drop:0,falls:[],ripples:[],sparks:[],puddle:0,
+    bubbles:Array.from({length:7},()=>newBubble(true))};
+}
+function newBubble(any){return{x:rnd(14,W-14),y:any?rnd(20,H-8):H-6,r:rnd(1.4,3.2),v:rnd(18,34),w:rnd(0,6)}}
+
+function step(dt){
+  t+=dt;
+  const rise=Math.min(1,t/1.4),f=F0+(1-F0)*ease(rise);
+  S.f=f;S.col=mix(BLUE,RED,ease(Math.min(1,t/1.1)));
+  if(rise>=1)S.reach=Math.min(TOT,S.reach+dt*(60+S.reach*.9));
+  const run=S.reach>=TOT;
+  for(const side of[-1,1]){
+    const k=String(side);
+    if(S.reach>40&&t>S.next[k]){S.bumps[k].push({p:0,v:rnd(30,46)});S.next[k]=t+rnd(.9,1.7)}
+    for(const b of S.bumps[k]){b.v+=dt*26;b.p+=b.v*dt}
+    S.bumps[k]=S.bumps[k].filter(b=>{if(b.p>Math.min(S.reach,TOT)-4){if(run)S.pend+=.5;return b.p<S.reach&&!run}return true});
+  }
+  // Liquid reaches the drop as a steady trickle, never in jumps.
+  if(run){const q=Math.min(S.pend,dt*.9);S.pend-=q;S.drop+=q+dt*.1}
+  S.rk+=dt;
+  if(S.drop>=DROP_MAX){const h=hang();S.falls.push({y:h.cy,v:0,r:h.r*.92,neck:Math.max(0,h.L-h.r*1.4),age:0});S.drop=.35;S.rk=0}
+  for(const d of S.falls){d.v+=dt*520;d.y+=d.v*dt;d.age+=dt}
+  S.falls=S.falls.filter(d=>{if(d.y+d.r>=FLOOR-1){if(S.shardT===null)S.shardT=t;S.ripples.push({a:0});S.puddle=Math.min(1,S.puddle+.16);
+    for(let i=0;i<4;i++)S.sparks.push({x:R,y:FLOOR-2,vx:rnd(-46,46),vy:rnd(-80,-35),life:.45});return false}return true});
+  for(const r of S.ripples)r.a+=dt;
+  S.ripples=S.ripples.filter(r=>r.a<.9);
+  for(const b of S.bubbles){b.y-=b.v*dt;b.w+=dt*3;
+    if(b.y<Math.max(4,H*(1-f))){if(f>.98){if(Math.random()<.55)S.air.push({x:R+(b.x-R)*.4,y:-6,r:b.r*1.7+.6,v:rnd(10,18),w:rnd(0,6)});else for(let i=0;i<3;i++)S.sparks.push({x:b.x,y:-4,vx:rnd(-30,30),vy:rnd(-70,-30),life:.45})}Object.assign(b,newBubble(false))}}
+  for(const b of S.air){b.y-=b.v*dt;b.w+=dt*2.4}
+  S.air=S.air.filter(b=>b.y>-36);
+  for(const s of S.sparks){s.vy+=dt*300;s.x+=s.vx*dt;s.y+=s.vy*dt;s.life-=dt}
+  S.sparks=S.sparks.filter(s=>s.life>0);
+  phaseEl.innerHTML=rise<1?'Étape <b>1 / 3</b> : la fiole se remplit et vire au rouge.':!run?'Étape <b>2 / 3</b> : le liquide passe le bord et coule le long des parois.':'Étape <b>3 / 3</b> : débordement en boucle, gouttes et flaque.';
+}
+
+// Thickness of the running film at s on one side.
+function film(s,side){
+  if(s>S.reach)return 0;
+  let th=1.3+3.4*Math.exp(-((s/24)**2))+.9*Math.sin(t*3.1+s*(.14+side*.05))*Math.exp(-((s/34)**2));
+  if(S.reach>=TOT)th+=1.4*Math.exp(-(((s-TOT)/12)**2));
+  for(const b of S.bumps[String(side)])th+=2.3*Math.exp(-(((s-b.p)/6)**2));
+  return th*Math.min(1,(S.reach-s)/10+.15);
+}
+
+function filmPath(){
+  const top=Math.min(S.reach,TOT),o={'-1':[],'1':[]},in_={'-1':[],'1':[]};
+  for(let s=0;s<=top+1.9;s+=2){const q=Math.min(s,top);for(const side of[-1,1]){const[x,y,nx,ny]=edge(q,side),th=film(q,side);
+    o[side].push(`${n(x+nx*th)} ${n(y+ny*th)}`);in_[side].push(`${n(x-nx*.8)} ${n(y-ny*.8)}`)}}
+  if(o[1].length<2)return'';
+  return`M${[...o[-1].reverse(),...o[1]].join(' L')} L${[...in_[1].reverse(),...in_[-1]].join(' L')}Z`;
+}
+
+// Teardrop: round body centred at (cx, cy), tip L above the centre.
+function tear(cx,cy,r,L){const a=cy-L,b=a+(L-r)*.45;
+  return`M${n(cx)} ${n(a)} C${n(cx+r*.3)} ${n(b)} ${n(cx+r)} ${n(cy-r*.6)} ${n(cx+r)} ${n(cy)} A${n(r)} ${n(r)} 0 0 1 ${n(cx-r)} ${n(cy)} C${n(cx-r)} ${n(cy-r*.6)} ${n(cx-r*.3)} ${n(b)} ${n(cx)} ${n(a)}Z`}
+// The drop hanging under the vial: it swells and its neck stretches until it lets go.
+// Pendant drop. It starts as a wide, flat swelling of the film under the vial,
+// rounds out as liquid trickles in, then grows heavy: the body sags and a neck
+// forms and thins until it pinches off. What stays behind springs back up.
+const DROP_MAX=1.6;
+function hang(){const p=Math.min(1,S.drop/DROP_MAX),r=1.2+2.6*Math.sqrt(p),k=Math.max(0,(p-.55)/.45);
+  const cy=H+r*(.15+.7*p)+r*1.5*k*k,w=r*(1-.9*k**1.5),a=6.5-1.5*p;
+  const ny=H+Math.max(0,cy-r*.75-H)*.7;return{r,cy,w,a,ny,L:cy-ny}}
+function pendant(h){const{r,cy,w,a,ny}=h,m=(ny-H)*.5,q=(cy-ny)*.4,side=sg=>[
+  `C${n(R+sg*a*.4)} ${n(H-.4)} ${n(R+sg*w)} ${n(ny-m)} ${n(R+sg*w)} ${n(ny)}`,
+  `C${n(R+sg*w)} ${n(ny+q)} ${n(R+sg*r)} ${n(cy-r*.55)} ${n(R+sg*r)} ${n(cy)}`];
+  const[l1,l2]=side(-1);
+  return`M${n(R-a)} ${n(H-1)} ${l1} ${l2} A${n(r)} ${n(r)} 0 0 0 ${n(R+r)} ${n(cy)} `+
+    `C${n(R+r)} ${n(cy-r*.55)} ${n(R+w)} ${n(ny+q)} ${n(R+w)} ${n(ny)} C${n(R+w)} ${n(ny-m)} ${n(R+a*.4)} ${n(H-.4)} ${n(R+a)} ${n(H-1)}Z`}
+function wobble(){return 1-.3*Math.exp(-S.rk*7)*Math.cos(S.rk*30)}
+
+function svg(){
+  const f=S.f,col=S.col,lvl=(H+6)*(1-f)-6,a=3,parts=[];
+  parts.push(`<defs><clipPath id="c"><rect width="${W}" height="${H}" rx="${R}"/></clipPath></defs>`);
+  // puddle and ripples on the floor
+  if(S.puddle>0){const rx=10+34*S.puddle,ry=rx*.2;let d='';
+    for(let i=0;i<=36;i++){const a=i/36*Math.PI*2,k=1+.05*Math.sin(a*3+t*1.7)+.04*Math.sin(a*5-t*1.3);d+=(i?' L':'M')+n(R+Math.cos(a)*rx*k)+' '+n(FLOOR+Math.sin(a)*ry*k)}
+    parts.push(`<path d="${d}Z" fill="${col}"/><ellipse cx="${n(R-rx*.3)}" cy="${n(FLOOR-ry*.35)}" rx="${n(rx*.28)}" ry="${n(ry*.22)}" fill="#fff" opacity=".18"/>`)}
+  if(S.shardT!==null){const k=Math.min(1,(t-S.shardT)/.55),e=1-(1-k)**3;
+    SHARDS.forEach((g,i)=>{const x=R+(g.x-R)*e,y=FLOOR+g.y*e-9*Math.sin(Math.PI*k),gl=.25+.55*Math.max(0,Math.sin(t*1.6+i*1.9))**6;
+      parts.push(`<g transform="translate(${n(x)} ${n(y)}) rotate(${n(g.r*e*2)})"><polygon points="${g.p}" fill="#cfe6f5" fill-opacity=".25" stroke="#e8f4ff" stroke-opacity=".75" stroke-width=".6" stroke-linejoin="round"/><path d="M-1 -1 L1.5 .5" stroke="#fff" stroke-width=".7" stroke-linecap="round" opacity="${n(gl)}"/></g>`)})}
+  for(const r of S.ripples)parts.push(`<ellipse cx="${R}" cy="${FLOOR}" rx="${n(8+r.a*60)}" ry="${n((8+r.a*60)*.17)}" fill="none" stroke="${col}" stroke-width="1.4" opacity="${n(1-r.a/.9)}"/>`);
+  parts.push(`<rect width="${W}" height="${H}" rx="${R}" fill="#2b3e50"/>`);
+  // liquid inside: two sine waves sliding opposite ways
+  const wave=(ph,op)=>{let d=`M-2 ${H+2} L-2 ${n(lvl)}`;for(let x=-2;x<=W+2;x+=3)d+=` L${x} ${n(lvl+a*Math.sin(x/14+ph))}`;return`<path d="${d} L${W+2} ${H+2}Z" fill="${col}" opacity="${op}"/>`};
+  parts.push(`<g clip-path="url(#c)">${wave(-t*2.2,.45)}${wave(t*2.8+1,1)}`);
+  for(const b of S.bubbles)if(b.y>lvl)parts.push(`<circle cx="${n(b.x+Math.sin(b.w)*2)}" cy="${n(b.y)}" r="${n(b.r)}" fill="#fff" opacity=".35"/>`);
+  parts.push(`<rect x="12" y="20" width="7" height="${H-56}" rx="3.5" fill="#fff" opacity=".1"/></g>`);
+  if(S.shardT!==null)parts.push(`<path d="M74 116 L67 108 L70 101 L64 93 M67 108 L60 111 M70 101 L76 97" fill="none" stroke="#fff" stroke-width=".8" stroke-linecap="round" stroke-linejoin="round" opacity="${n(.45*Math.min(1,(t-S.shardT)*4))}"/>`);
+  // overflow film, hanging drop, falling drops, sparks
+  if(S.reach>0)parts.push(`<path d="${filmPath()}" fill="${col}"/>`);
+  if(S.reach>=TOT){const h=hang(),q=wobble();parts.push(`<path transform="translate(${R} ${H}) scale(${n(1+(1-q)*.5)} ${n(q)}) translate(${-R} ${-H})" d="${pendant(h)}" fill="${col}"/>`)}
+  for(const d of S.falls){const L=d.r*(1.4+Math.min(.5,d.v/700))+Math.max(0,d.neck-d.age*60);
+    parts.push(`<path d="${tear(R,d.y,d.r,L)}" fill="${col}"/><circle cx="${R}" cy="${n(d.y-L-2.5-d.age*12)}" r="${n(d.r*.3)}" fill="${col}" opacity="${n(Math.max(0,1-d.age*5))}"/>`)}
+  for(const b of S.air){const x=b.x+Math.sin(b.w)*3,op=Math.min(1,(b.y+36)/14);
+    parts.push(`<circle cx="${n(x)}" cy="${n(b.y)}" r="${n(b.r)}" fill="${col}" fill-opacity=".2" stroke="#ffb3b5" stroke-width=".9" opacity="${n(op)}"/><circle cx="${n(x-b.r*.35)}" cy="${n(b.y-b.r*.35)}" r="${n(b.r*.3)}" fill="#fff" opacity="${n(.6*op)}"/>`)}
+  for(const s of S.sparks)parts.push(`<circle cx="${n(s.x)}" cy="${n(s.y)}" r="1.3" fill="${col}" opacity="${n(Math.min(1,s.life*3))}"/>`);
+  return parts.join('');
+}
+
+function frame(now){
+  const dt=last?Math.min(.05,(now-last)/1000):0;last=now;
+  if(!paused)step(dt*speed);
+  const out=svg();big.innerHTML=out;small.innerHTML=out.replace('id="c"','id="c2"').replace('url(#c)','url(#c2)');
+  requestAnimationFrame(frame);
+}
+
+reset();
+if(reduce){for(let i=0;i<400;i++)step(1/60);paused=true;document.getElementById('pause').textContent='Lecture'}
+requestAnimationFrame(frame);
+document.getElementById('replay').onclick=()=>{reset();if(reduce)for(let i=0;i<400;i++)step(1/60)};
+document.getElementById('pause').onclick=e=>{paused=!paused;e.target.textContent=paused?'Lecture':'Pause'};
+document.getElementById('speed').onchange=e=>speed=+e.target.value;
+}
+</script>
+</body>
+</html>

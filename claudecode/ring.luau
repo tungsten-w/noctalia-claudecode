@@ -25,6 +25,7 @@ local FALLBACK_TRACK = "#585B70"
 -- Palette role -> hex. `fallback` is the configured color for this slot; a role
 -- name there is resolved too, so "outline_variant" in a color setting keeps working.
 function M.color(role, fallback, isTrack)
+  if type(role) == "string" and role:match("^#%x%x%x%x%x%x$") then return role end
   local color = noctalia.getColor(role)
   if color then return color end
   if type(fallback) == "string" and fallback ~= "" then

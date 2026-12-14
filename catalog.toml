@@ -3,8 +3,8 @@
 [[plugin]]
 id = "tungsten/claudecode"
 name = "Claude Code Usage (comptes)"
-version = "1.4.0"
-updated_at = 1797191565
+version = "1.5.0"
+updated_at = 1797210794
 added_at = 1795678317
 author = "tungsten (based on Nicolas Bellamy's DMS plugin and the jrohland port)"
 license = "MIT"

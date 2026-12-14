@@ -14,7 +14,7 @@
 
 id = "tungsten/claudecode"
 name = "Claude Code Usage (comptes)"
-version = "1.4.0"
+version = "1.5.0"
 # Oldest API level this plugin actually needs. The gate is the surface_container and
 # outline_variant role names (API 43) that ring.luau resolves through noctalia.getColor (31).
 # The rest of the surface sits lower: runAsync, require of a relative module (22),
@@ -246,7 +246,7 @@ entry = "widget.luau"
 id = "popout"
 entry = "panel.luau"
 width = 600
-height = 740
+height = 776
 placement = "attached"
 position = "auto"
 open_near_click = true

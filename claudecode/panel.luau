@@ -35,6 +35,7 @@ end
 
 local shared = require("./shared.luau")
 local ring = require("./ring.luau")
+local overflow = require("./overflow.luau")
 local formatTokens, formatCost = shared.formatTokens, shared.formatCost
 local paceLabel, paceColor = shared.paceLabel, shared.paceColor
 local round = shared.round
@@ -184,6 +185,10 @@ local function stepGauge(g, dt, bubbling)
     elseif b.rising then
       b.t += dt
       if b.t >= b.spec.duration then
+        if g.ov and g.shown >= 0.999 then
+          local s = b.spec
+          overflow.bubbleTop(g.ov, s.x + s.wobble * math.sin(TAU * s.cycles), s.size)
+        end
         b.spec = bubbleSpec(g.w, g.h)
         b.rising, b.t, b.wait = false, 0, b.spec.rest * (0.2 + b.index * 0.3)
       end
@@ -192,6 +197,7 @@ local function stepGauge(g, dt, bubbling)
       if b.wait <= 0 then b.rising, b.t = true, 0 end
     end
   end
+  if g.ov then overflow.step(g.ov, dt / 1000, g.shown >= 0.999) end
 end
 
 -- Noctalia scales the panel by accessibility.ui_scale; rasterizing at that size keeps
@@ -210,9 +216,14 @@ local function gaugeSvg(g, liquid, background, charging, bubbling)
   local backX = -w + (clock % (charging and 3800 or 7500)) / (charging and 3800 or 7500) * w
   local frontX = -((clock % (charging and 2500 or 5000)) / (charging and 2500 or 5000)) * w
 
+  -- An overflowing gauge draws into margins around itself (see gaugeImage).
+  local mx, top, bot = 0, 0, 0
+  if g.ov then mx, top, bot = overflow.margins(w, h) end
+  local vw, vh = w + 2 * mx, h + top + bot
   local parts = {
-    `<svg xmlns="http://www.w3.org/2000/svg" width="{num(w * px)}" height="{num(h * px)}" viewBox="0 0 {w} {h}">`,
+    `<svg xmlns="http://www.w3.org/2000/svg" width="{num(vw * px)}" height="{num(vh * px)}" viewBox="{num(-mx)} {num(-top)} {num(vw)} {num(vh)}">`,
     `<defs><clipPath id="c"><rect width="{w}" height="{h}" rx="{num(r)}" ry="{num(r)}"/></clipPath></defs>`,
+    g.ov and overflow.under(g.ov, liquid) or "",
     `<rect width="{w}" height="{h}" rx="{num(r)}" ry="{num(r)}" fill="{background}"/>`,
     `<g clip-path="url(#c)">`,
     `<path transform="translate({num(backX)} {num(levelY)})" d="{g.backPath}" fill="{liquid}" fill-opacity="0.45"/>`,
@@ -242,7 +253,9 @@ local function gaugeSvg(g, liquid, background, charging, bubbling)
     end
   end
 
-  table.insert(parts, `</g></svg>`)
+  table.insert(parts, `</g>`)
+  if g.ov then table.insert(parts, overflow.over(g.ov, liquid)) end
+  table.insert(parts, `</svg>`)
   return table.concat(parts)
 end
 
@@ -260,11 +273,16 @@ end
 local function safeKey(key) return (tostring(key):gsub("[^%w_-]", "_")) end
 
 -- Write the gauge's current frame; nil when it cannot be written.
-local function gaugeImage(key, w, h, percent, role, charging)
+local function gaugeImage(key, w, h, percent, role, charging, spill)
   local dir = frameDir()
   if not dir then return nil end
   local g = gaugeState(key, w, h, fillFraction(percent))
   g.charging = charging
+  if spill and not g.ov then
+    g.ov = overflow.new(w, h)
+  elseif not spill then
+    g.ov = nil
+  end
   local liquid = ring.color(role, nil, false)
   local background = ring.color("surface_container_highest", "surface_container", true)
   local name = `tungsten-claudecode-{INSTANCE}-{safeKey(key)}`
@@ -292,6 +310,18 @@ local function gaugeImage(key, w, h, percent, role, charging)
   -- still holds that file, so it comes straight from the cache, and it shows
   -- through while the new frame decodes. The lower image is listed first so it
   -- takes its lease before the upper one lets go of the file.
+  if g.ov then
+    -- Overflowing, the frame is larger than the gauge (margins for the film,
+    -- puddle and bubbles): the block widens by the side margins, the frame is
+    -- shifted up over what sits above, and the bottom margin moves the labels
+    -- down under the puddle.
+    local mx, top, bot = overflow.margins(w, h)
+    local iw, ih = w + 2 * mx, h + top + bot
+    return ui.column({ key = `gauge-{key}`, width = iw, height = h + bot, gap = 0 }, {
+      ui.image({ key = "under", path = g.prevPath or path, width = iw, height = ih, translateY = -top }),
+      ui.image({ key = "over", path = path, width = iw, height = ih, translateY = -top - ih }),
+    })
+  end
   return ui.column({ key = `gauge-{key}`, width = w, height = h, gap = 0 }, {
     ui.image({ key = "under", path = g.prevPath or path, width = w, height = h }),
     ui.image({ key = "over", path = path, width = w, height = h, translateY = -h }),
@@ -360,23 +390,38 @@ local function resetAt(iso)
   return day and `{day} {hm}` or hm
 end
 
-local function gaugeBlock(side, w, big, charging)
-  local role = paceColor(w.status, ACCENT)
+-- The palette's error role is orange-brown under Lumen; a used-up week wants red.
+local WEEK_OUT_RED = "#E5484D"
+
+-- weekOut = the plan-wide week window when it is used up (>= 100 %), else nil.
+-- Then no message goes through whatever the 5-hour window says, so the session
+-- gauge stands for the week: full, red, the week's percentage, the week's reset.
+local function gaugeBlock(side, w, big, charging, weekOut)
+  local blocked = weekOut ~= nil and w.kind == "session"
+  local role = blocked and WEEK_OUT_RED or paceColor(w.status, ACCENT)
+  local percent = blocked and math.max(100, weekOut.percent) or w.percent
   local gw, gh = big and 88 or 52, big and 136 or 100
-  local slot = { key = `{side}:{w.id}`, w = gw, h = gh, percent = w.percent, role = role, charging = charging }
-  local img = gaugeImage(slot.key, gw, gh, w.percent, role, charging)
-      or ui.progress({ progress = fillFraction(w.percent), fill = role, width = gw, height = 8 })
+  -- A gauge at 100 % overflows (a used-up week makes the session one full too).
+  local spill = (tonumber(percent) or 0) >= 100 and (blocked or not w.stale)
+  local slot = { key = `{side}:{w.id}`, w = gw, h = gh, percent = percent, role = role, charging = charging, spill = spill }
+  local img = gaugeImage(slot.key, gw, gh, percent, role, charging, spill)
+      or ui.progress({ progress = fillFraction(percent), fill = role, width = gw, height = 8 })
 
   local rows = {
     img,
-    ui.label({ text = w.stale and "—" or `{round(w.percent)}%`, fontSize = big and 20 or 15, fontWeight = "bold", color = role }),
+    ui.label({ text = (w.stale and not blocked) and "—" or `{round(percent)}%`, fontSize = big and 20 or 15, fontWeight = "bold", color = role }),
     muted(shortLabel(w), 11),
   }
-  if w.stale then table.insert(rows, muted(noctalia.tr("stale_limit"), 10)) end
-  local cd = shared.formatCountdownShort(w.resetIso)
+  if blocked then
+    table.insert(rows, ui.label({ text = noctalia.tr("week_limit_reached"), fontSize = 10, color = role }))
+  elseif w.stale then
+    table.insert(rows, muted(noctalia.tr("stale_limit"), 10))
+  end
+  local resetIso = blocked and weekOut.resetIso or w.resetIso
+  local cd = shared.formatCountdownShort(resetIso)
   if cd then
     table.insert(rows, ui.label({ text = noctalia.tr("in_time", { time = cd }), fontSize = 11 }))
-    local at = resetAt(w.resetIso)
+    local at = resetAt(resetIso)
     if at then table.insert(rows, muted(`({at})`, 10)) end
   end
   slot.rows = rows
@@ -470,11 +515,18 @@ local function accountColumn(side, index, profileName, rate, scaleMax)
   local todayTokens = (type(pd.daily) == "table" and pd.daily[shared.todayIndex()]) or 0
   local charging = (tonumber(todayTokens) or 0) > 0
 
+  local windows = shared.windows(pd)
+  local weekOut = nil
+  for _, w in windows do
+    if w.kind ~= "session" and (w.model == nil or w.model == "") and not w.stale and w.percent >= 100 then
+      weekOut = w
+    end
+  end
   local blocks, sessionPace = {}, nil
-  for _, w in shared.windows(pd) do
+  for _, w in windows do
     local big = w.kind == "session"
-    if big then sessionPace = paceLabel(w.pace) end
-    table.insert(blocks, gaugeBlock(side, w, big, charging))
+    if big and not weekOut then sessionPace = paceLabel(w.pace) end
+    table.insert(blocks, gaugeBlock(side, w, big, charging, weekOut))
   end
 
   local children = {
@@ -592,7 +644,7 @@ function render()
     .. (hovered and `{hovered.side}{hovered.day}` or "")
   if key == cached.key and cached.root then
     for _, slot in cached.slots do
-      local img = gaugeImage(slot.key, slot.w, slot.h, slot.percent, slot.role, slot.charging)
+      local img = gaugeImage(slot.key, slot.w, slot.h, slot.percent, slot.role, slot.charging, slot.spill)
       if img then slot.rows[1] = img end
     end
     host.render(cached.root)

@@ -17,9 +17,14 @@ Avec « Bar metric = Both (5h · 7d) », le centre de l'anneau montre la semaine
 
 <p align="center"><img src="screenshots/bar-week.png" alt="Pastilles : semaine à 56 % au-dessus du rythme, et semaine épuisée" width="208"></p>
 
+Une fiole à 100 % déborde : le liquide passe le bord, coule le long de la paroi et goutte dans une flaque ; à la première goutte le verre se fêle et des éclats glissent au sol, et des bulles s'échappent. Quand la semaine est épuisée, la fiole 5 h passe en rouge, pleine, avec le pourcentage de la semaine, « week used up » et le compte à rebours jusqu'à sa remise à zéro (on ne peut plus rien envoyer, quelle que soit la limite 5 h) :
+
+<p align="center"><img src="screenshots/overflow.gif" alt="Colonne d'un compte dont la semaine est épuisée : les deux fioles débordent" width="350"></p>
+
 ## Fonctions
 
 - Deux comptes Claude Pro/Max côte à côte (limite 5 h, limite hebdo, rythme « under / over pace »).
+- Fiole qui déborde à 100 % ; semaine épuisée ⇒ fiole 5 h rouge avec le pourcentage de la semaine.
 - Tokens et coût par jour, semaine, mois, année ; histogramme des 7 derniers jours.
 - Agrégat « All · both accounts » et usage des autres machines, synchronisé en SSH.
 - Registre quotidien local pour garder l'historique au-delà des 30 jours de Claude Code.

@@ -28,6 +28,7 @@
   "resets_in": "Resets in",
   "resetting": "Resetting…",
   "stale_limit": "reset · no fresh data",
+  "week_limit_reached": "week used up",
   "sessions": "sessions",
   "settings": {
     "accent": {
