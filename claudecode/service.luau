@@ -7,6 +7,7 @@
 --
 --   noctalia.state.set("usage", <table>)   -- the parsed usage object
 --   noctalia.state.set("status", {...})     -- loading / ready / error + availability
+--   noctalia.state.set("tools", <table>)    -- Codex + OpenCode, from get-tools-usage
 --
 -- Drive a manual refresh from the shell:
 --   noctalia msg plugin tungsten/claudecode:service all refresh
@@ -82,6 +83,33 @@ local function fetch()
   end
 end
 
+-- Codex and OpenCode usage (state "tools"), for the panel's other tabs. Its own script and
+-- its own state: with neither tool, or no python3, the Claude side is unaffected.
+local toolsPath = `{noctalia.pluginDir()}/get-tools-usage`
+local fetchingTools = false
+
+local function fetchTools()
+  if fetchingTools then
+    return
+  end
+  if not noctalia.commandExists("python3") then
+    noctalia.state.set("tools", { error = "python3" })
+    return
+  end
+  fetchingTools = noctalia.runAsync(`python3 '{toolsPath}'`, function(result)
+    fetchingTools = false
+    local data = type(result) == "table" and result.exitCode == 0 and noctalia.json.decode(result.stdout or "")
+    if type(data) == "table" then
+      noctalia.state.set("tools", data)
+    else
+      noctalia.log("claudecode: get-tools-usage failed")
+      if noctalia.state.get("tools") == nil then
+        noctalia.state.set("tools", { error = "failed" })
+      end
+    end
+  end, FETCH_TIMEOUT_MS) == true
+end
+
 local function shq(s: string): string
   return "'" .. string.gsub(s, "'", "'\\''") .. "'"
 end
@@ -139,16 +167,19 @@ function update()
   end
   sync(false)
   fetch()
+  fetchTools()
 end
 
 -- The bar widget bumps this nonce on click to force an out-of-band refresh.
 noctalia.state.watch("refresh_nonce", function()
   fetch()
+  fetchTools()
 end)
 
 function onIpc(event)
   if event == "refresh" then
     fetch()
+    fetchTools()
   elseif event == "sync" then
     sync(true)
   end

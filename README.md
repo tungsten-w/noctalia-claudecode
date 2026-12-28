@@ -1,12 +1,14 @@
-# Claude Code Usage pour Noctalia
+# AI Usage pour Noctalia : Claude, Codex, OpenCode
 
-Plugin Noctalia v5 (`tungsten/claudecode`) qui affiche l'usage des abonnements Claude :
-limites 5 h et 7 j, tokens, coût, activité par jour (jusqu'à l'année) et par modèle,
-pour plusieurs comptes et plusieurs machines. Documentation détaillée :
+Plugin Noctalia v5 (`tungsten/claudecode`) qui affiche l'usage de Claude Code, Codex et
+OpenCode : limites 5 h et 7 j, tokens, coût, activité par jour (jusqu'à l'année) et par
+modèle, pour plusieurs comptes et plusieurs machines. Documentation détaillée :
 [`claudecode/README.md`](claudecode/README.md).
 
 <p align="center">
-  <img src="screenshots/panel.png" alt="Panneau : deux comptes, limites 5 h / 7 j, tokens, coût et machines distantes" width="480">
+  <img src="screenshots/tab-all.png" alt="Onglet All : tous les comptes Claude, Codex et OpenCode, et le total" width="270">
+  <img src="screenshots/panel.png" alt="Onglet Claude : deux comptes, limites 5 h / 7 j, tokens, coût et machines distantes" width="270">
+  <img src="screenshots/tab-codex.png" alt="Onglet Codex : limites, tokens, coût et modèles du mois" width="270">
 </p>
 
 Dans la barre, un anneau par compte (remplissage = limite 5 h) ; un clic ouvre le panneau :
@@ -21,6 +23,18 @@ Une fiole à 100 % déborde : le liquide passe le bord, coule le long de la paro
 
 <p align="center"><img src="screenshots/overflow.gif" alt="Colonne d'un compte dont la semaine est épuisée : les deux fioles débordent" width="350"></p>
 
+## Onglets
+
+| Onglet | Contenu |
+| --- | --- |
+| **All** | Une petite carte par compte, tous outils confondus, la semaine empilée par outil et le total général. |
+| **Claude** | Les deux comptes côte à côte, leur total et les autres machines. |
+| **Codex** | Une carte par compte ChatGPT (limites 5 h et semaine), les modèles du mois, le total. |
+| **OpenCode** | Tokens et coût (pas de limite : OpenCode n'en communique pas), les modèles du mois, le total. |
+
+Le dernier onglet ouvert est retenu. Pour en ouvrir un précis depuis un raccourci :
+`noctalia msg panel-open tungsten/claudecode:popout codex`.
+
 ## Fonctions
 
 - Deux comptes Claude Pro/Max côte à côte (limite 5 h, limite hebdo, rythme « under / over pace »).
@@ -33,6 +47,14 @@ Une fiole à 100 % déborde : le liquide passe le bord, coule le long de la paro
 ## Installation
 
 Dépendances : `jq`, `curl`, Claude Code connecté (`claude`, puis `/login`).
+Pour les onglets Codex et OpenCode : `python3`, et l'outil lui-même, ici ou sur une des
+machines distantes. Sur Arch / CachyOS :
+
+```sh
+sudo pacman -S --needed jq curl python openai-codex opencode
+codex login
+```
+
 Pour les machines distantes : `ssh`, et `rsync` si possible (sinon repli sur `tar`).
 
 ```sh
@@ -40,7 +62,7 @@ noctalia msg plugins source add claudecode git https://github.com/tungsten-w/noc
 noctalia msg plugins enable tungsten/claudecode
 ```
 
-Ajoute ensuite le widget « Claude Code Usage (comptes) » à la barre (Réglages → Barre),
+Ajoute ensuite le widget « AI Usage: Claude, Codex, OpenCode » à la barre (Réglages → Barre),
 et éventuellement la tuile de bureau.
 
 Mise à jour : `noctalia msg plugins update claudecode`.
@@ -70,12 +92,31 @@ Si tu changes de compte dans Claude Code (`/login` quand la limite des 5 h est a
 (`pro1`, `pro2`) et mets ces noms dans « Colonne gauche / droite ». L'usage local de
 `~/.claude` s'ajoute alors automatiquement à la colonne du compte connecté.
 
+### Codex : comptes et coût
+
+Le compte de `~/.codex` est pris tout seul, comme ceux des machines distantes. Un compte
+de plus se connecte dans son propre dossier (la même disposition que codex-mgr et
+frostalia) :
+
+```sh
+mkdir -p ~/.config/codex-accounts/homes/pro2
+CODEX_HOME=~/.config/codex-accounts/homes/pro2 codex login
+```
+
+Le coût est celui qu'auraient les mêmes tokens au prix public de l'API (table LiteLLM) ;
+un modèle sans prix public n'est pas compté, et le panneau l'indique. Le coût d'OpenCode
+est celui qu'il enregistre lui-même.
+
 ### Machines distantes
 
 La synchro (`claudecode/claude-usage-sync`) copie en SSH les transcriptions des
 32 derniers jours de chaque machine dans `~/.ccs/instances/<nom>`, et ajoute la
 machine au profil local connecté au même compte Anthropic. Il faut une connexion
 par clé sans mot de passe (`ssh-copy-id user@hote`).
+
+Pour Codex et OpenCode, rien n'est copié : `get-tools-usage` s'exécute sur la machine
+(il lui faut `python3`) et ne renvoie que des totaux par quart d'heure et les limites ;
+les jetons et les conversations n'en sortent pas.
 
 - Synchro immédiate : `noctalia msg plugin tungsten/claudecode:service all sync`
 - Journal de la dernière synchro : `~/.cache/noctalia-claudecode/sync.log`
@@ -94,5 +135,12 @@ garder l'historique en changeant de PC, copie-le.
 ```sh
 noctalia msg plugins source add claudecode-dev path ~/dev/noctalia-claudecode
 bash claudecode/tests/test-get-claude-usage.sh
+python3 claudecode/tests/test-get-tools-usage.py
 python3 tools/gen-catalog.py   # après chaque changement de version dans plugin.toml
 ```
+
+## Crédits
+
+La séparation par outil et par compte est inspirée du panneau ModelUsage de
+[frostalia](https://github.com/luniiya/frostalia) ; le code de `get-tools-usage` et des
+onglets est réécrit. Les fioles viennent aussi de frostalia (NLiquidBattery).

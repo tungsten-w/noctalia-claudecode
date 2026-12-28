@@ -1,7 +1,9 @@
 --!nonstrict
--- Claude Code Usage — click panel, two accounts side by side.
+-- AI usage — click panel with four tabs: All, Claude, Codex, OpenCode.
 --
--- Left column: the left_profile setting (default "default", Pro 1); right column:
+-- All: every account of every tool as a small card, the week stacked per tool and the
+-- grand total. Codex / OpenCode: data of get-tools-usage (state "tools").
+-- Claude: two accounts side by side. Left column: the left_profile setting (default "default", Pro 1); right column:
 -- right_profile (default "pro2", Pro 2). Each column shows one liquid gauge per rate
 -- window, the account's tokens / cost and a compact 7-day chart. Every machine's
 -- sessions (synced ones included) are added to the column of the account they were
@@ -54,6 +56,28 @@ local TAU = math.pi * 2
 
 local usage = noctalia.state.get("usage")
 local status = noctalia.state.get("status")
+local tools = noctalia.state.get("tools")
+
+-- Tabs of the panel. The last one used is kept in the plugin's data dir. The desktop
+-- widget always shows Claude: the lock screen takes no clicks.
+local TABS = {
+  { id = "all", glyph = "layout-grid" },
+  { id = "claude", glyph = "robot" },
+  { id = "codex", glyph = "brand-openai" },
+  { id = "opencode", glyph = "terminal-2" },
+}
+local TOOL_COLOR = { claude = ACCENT, codex = "tertiary", opencode = "secondary" }
+
+local function tabFile() return `{noctalia.pluginDataDir()}/tab` end
+
+local function validTab(id)
+  for _, t in TABS do
+    if t.id == id then return id end
+  end
+  return nil
+end
+
+local tab = isDesktop and "claude" or validTab(noctalia.readFile(tabFile())) or "all"
 
 local isOpen = false
 local hovered = nil -- { side = "left"|"right", day = 1..7 } while over a daily bar
@@ -313,6 +337,15 @@ local function gaugeImage(key, w, h, percent, role, charging, spill)
   if g.path and g.pathOv == (g.ov ~= nil) and (path == g.path or not due or overBudget()) then
     return gaugeView(g, key, w, h)
   end
+  -- Several new gauges at once (a tab opens): the ones past the budget show an empty
+  -- capsule until the next tick instead of all being drawn in this call.
+  if not g.path and overBudget() then
+    local mx, bot = 0, 0
+    if g.ov then mx, _, bot = overflow.margins(w, h) end
+    return ui.column({ key = `gauge-{key}`, width = w + 2 * mx, height = h + bot, align = "center" }, {
+      ui.box({ width = w, height = h, radius = w / 2, fill = "surface_container_highest" }),
+    })
+  end
   written += 1
   g.drawnAt = clock
   local svg = gaugeSvg(g, liquid, background, charging, true)
@@ -372,6 +405,20 @@ local function card(children, extra)
   return ui.column(props, children)
 end
 
+local setTab -- defined with the wiring
+
+local function tabBar()
+  local buttons = {}
+  for _, t in TABS do
+    table.insert(buttons, ui.button({
+      key = `tab-{t.id}`, flexGrow = 1, controlSize = "sm", glyph = t.glyph, text = noctalia.tr(`tabs.{t.id}`),
+      variant = t.id == tab and "primary" or "ghost",
+      onClick = function() setTab(t.id) end,
+    }))
+  end
+  return ui.row({ key = "tabs", gap = 4, padding = 4, fill = "surface_container/0.45", radius = 12 }, buttons)
+end
+
 local function header()
   local loading = type(status) == "table" and status.state == "loading"
   if isDesktop then
@@ -382,7 +429,7 @@ local function header()
   end
   return ui.row({ gap = 10, align = "center" }, {
     ui.glyph({ name = "robot", size = 22, color = ACCENT }),
-    ui.label({ text = noctalia.tr("title"), fontSize = 16, fontWeight = "bold", flexGrow = 1 }),
+    ui.label({ text = noctalia.tr("title_panel"), fontSize = 16, fontWeight = "bold", flexGrow = 1 }),
     ui.button({
       glyph = loading and "loader-2" or "refresh", variant = "ghost", controlSize = "sm",
       tooltip = noctalia.tr(loading and "refreshing" or "refresh"), enabled = not loading,
@@ -428,11 +475,13 @@ local WEEK_OUT_RED = "#E5484D"
 -- weekOut = the plan-wide week window when it is used up (>= 100 %), else nil.
 -- Then no message goes through whatever the 5-hour window says, so the session
 -- gauge stands for the week: full, red, the week's percentage, the week's reset.
-local function gaugeBlock(side, w, big, charging, weekOut)
+-- compact = the smaller gauges of the All tab.
+local function gaugeBlock(side, w, big, charging, weekOut, compact)
   local blocked = weekOut ~= nil and w.kind == "session"
   local role = blocked and WEEK_OUT_RED or paceColor(w.status, ACCENT)
   local percent = blocked and math.max(100, weekOut.percent) or w.percent
   local gw, gh = big and 88 or 52, big and 136 or 100
+  if compact then gw, gh = big and 52 or 38, big and 80 or 64 end
 -- A gauge at 100 % overflows (a used-up week makes the session one full too).
   local spill = (tonumber(percent) or 0) >= 100 and (blocked or not w.stale)
   local slot = { key = `{side}:{w.id}`, w = gw, h = gh, percent = percent, role = role, charging = charging, spill = spill }
@@ -441,7 +490,7 @@ local function gaugeBlock(side, w, big, charging, weekOut)
 
   local rows = {
     img,
-    ui.label({ text = (w.stale and not blocked) and "—" or `{round(percent)}%`, fontSize = big and 20 or 15, fontWeight = "bold", color = role }),
+    ui.label({ text = (w.stale and not blocked) and "—" or `{round(percent)}%`, fontSize = (big and not compact) and 20 or 15, fontWeight = "bold", color = role }),
     muted(shortLabel(w), 11),
   }
   if blocked then
@@ -453,7 +502,7 @@ local function gaugeBlock(side, w, big, charging, weekOut)
   local cd = shared.formatCountdownShort(resetIso)
   if cd then
     table.insert(rows, ui.label({ text = noctalia.tr("in_time", { time = cd }), fontSize = 11 }))
-    local at = resetAt(resetIso)
+    local at = not compact and resetAt(resetIso)
     if at then table.insert(rows, muted(`({at})`, 10)) end
   end
   slot.rows = rows
@@ -477,25 +526,17 @@ local function consumptionRow(todayTokens, pd, rate)
   })
 end
 
-local function miniChart(side, daily, dailyCosts, rate, scaleMax)
-  if type(daily) ~= "table" then daily = {} end
-  if type(dailyCosts) ~= "table" then dailyCosts = {} end
--- Both columns share one scale (scaleMax) so bar heights compare across accounts.
-  local maxVal = math.max(1, tonumber(scaleMax) or 0)
-  for _, v in daily do maxVal = math.max(maxVal, tonumber(v) or 0) end
+-- Seven day columns. bars(i, isToday, isHover) returns the boxes of one day, detail(i,
+-- dayName) the line shown under the chart while that day is hovered.
+local function dayChart(side, barH, bars, detail)
   local labels = {}
   for d in (noctalia.tr("days")):gmatch("[^,]+") do table.insert(labels, d) end
   local todayIdx = shared.todayIndex()
-  local barH = 34
   local hoverDay = (hovered and hovered.side == side) and hovered.day or nil
 
   local cols = {}
   for i = 1, 7 do
-    local v = tonumber(daily[i]) or 0
-    local h = (v > 0) and math.max(3, math.floor(v / maxVal * barH)) or 0
     local isToday, isHover = i == todayIdx, i == hoverDay
-    local fill = isToday and ACCENT or "on_surface/0.14"
-    if isHover then fill = isToday and `{ACCENT}/0.75` or "on_surface/0.35" end
     table.insert(cols, ui.column({
       key = `day-{side}-{i}`, flexGrow = 1, gap = 3, align = "center",
       onHover = not isDesktop and function(state)
@@ -509,25 +550,95 @@ local function miniChart(side, daily, dailyCosts, rate, scaleMax)
         render()
       end or nil,
     }, {
-      ui.column({ height = barH, justify = "end", align = "center" }, {
-        ui.box({ width = isHover and 16 or 12, height = h, radius = 3, fill = fill }),
-      }),
+      ui.column({ height = barH, justify = "end", align = "center", gap = 1 }, bars(i, isToday, isHover)),
       ui.label({ text = labels[i] or tostring(i), fontSize = 9,
         color = (isToday or isHover) and ACCENT or "on_surface_variant" }),
     }))
   end
-
-  local detail = noctalia.tr("last_7_days")
-  if hoverDay then
-    detail = `{labels[hoverDay] or hoverDay} · {formatTokens(daily[hoverDay])} · {formatCost(dailyCosts[hoverDay], rate)}`
-  end
   return ui.column({ gap = 4, align = "stretch" }, {
     ui.row({ gap = 4, align = "end" }, cols),
-    ui.label({ text = detail, fontSize = 10, color = hoverDay and ACCENT or "on_surface_variant", maxLines = 1 }),
+    ui.label({ text = hoverDay and detail(hoverDay, labels[hoverDay] or hoverDay) or noctalia.tr("last_7_days"),
+      fontSize = 10, color = hoverDay and ACCENT or "on_surface_variant", maxLines = 1 }),
   })
 end
 
-local function accountColumn(side, index, profileName, rate, scaleMax)
+local function miniChart(side, daily, dailyCosts, rate, scaleMax)
+  if type(daily) ~= "table" then daily = {} end
+  if type(dailyCosts) ~= "table" then dailyCosts = {} end
+-- Both columns share one scale (scaleMax) so bar heights compare across accounts.
+  local maxVal = math.max(1, tonumber(scaleMax) or 0)
+  for _, v in daily do maxVal = math.max(maxVal, tonumber(v) or 0) end
+  local barH = 34
+  return dayChart(side, barH, function(i, isToday, isHover)
+    local v = tonumber(daily[i]) or 0
+    local fill = isToday and ACCENT or "on_surface/0.14"
+    if isHover then fill = isToday and `{ACCENT}/0.75` or "on_surface/0.35" end
+    return { ui.box({ width = isHover and 16 or 12, radius = 3, fill = fill,
+      height = (v > 0) and math.max(3, math.floor(v / maxVal * barH)) or 0 }) }
+  end, function(i, day)
+    return `{day} · {formatTokens(daily[i])} · {formatCost(dailyCosts[i], rate)}`
+  end)
+end
+
+-- The card of one account, whatever the tool. opts: { side, title, subtitle, note (warning
+-- line), compact, scaleMax }. pd is a projection (shared.projection) or an account of
+-- get-tools-usage; without `limits` rows a tool account has no gauges.
+local function usageCard(pd, rate, opts)
+  local side, compact = opts.side, opts.compact
+  local todayTokens = (type(pd.daily) == "table" and pd.daily[shared.todayIndex()]) or 0
+  local charging = (tonumber(todayTokens) or 0) > 0
+
+  local windows = opts.noLimits and {} or shared.windows(pd)
+  local weekOut = nil
+  for _, w in windows do
+    if w.kind ~= "session" and (w.model == nil or w.model == "") and not w.stale and w.percent >= 100 then
+      weekOut = w
+    end
+  end
+  local blocks, sessionPace = {}, nil
+  for _, w in windows do
+    local big = w.kind == "session"
+    if big and not weekOut then sessionPace = paceLabel(w.pace) end
+    table.insert(blocks, gaugeBlock(side, w, big, charging, weekOut, compact))
+  end
+
+  local children = {
+    ui.row({ gap = 8, align = "center" }, {
+      ui.label({ text = opts.title, fontSize = 15, fontWeight = "bold" }),
+      ui.label({ text = opts.subtitle or "", fontSize = 11, color = "on_surface_variant", maxLines = 1, flexGrow = 1 }),
+    }),
+  }
+  if #blocks > 0 and compact then
+    -- One row: the gauges, then today and the month (the week is in the chart below).
+    table.insert(blocks, ui.column({ gap = 10, flexGrow = 2, align = "center", justify = "center" }, {
+      statCell(noctalia.tr("today"), todayTokens, pd.today_cost, rate),
+      statCell(noctalia.tr("month"), pd.month_tokens, pd.month_cost, rate),
+    }))
+    table.insert(children, ui.row({ gap = 4, align = "end", justify = "center" }, blocks))
+    if opts.note then
+      table.insert(children, ui.label({ text = opts.note, fontSize = 11, color = "error", maxLines = 4 }))
+    end
+    return card(children, { key = `col-{side}`, width = COLUMN_W })
+  end
+  if #blocks > 0 then
+    table.insert(children, ui.row({ gap = 6, align = "end", justify = "center" }, blocks))
+  elseif not opts.hideNoLimits then
+    table.insert(children, muted(noctalia.tr("no_limits"), 11))
+  end
+  if opts.note then
+    table.insert(children, ui.label({ text = opts.note, fontSize = 11, color = "error", maxLines = 4 }))
+  elseif sessionPace and not compact then
+    table.insert(children, ui.label({ text = sessionPace, fontSize = 11, color = "on_surface_variant" }))
+  end
+  if #blocks > 0 and not compact then table.insert(children, ui.separator({})) end
+  table.insert(children, consumptionRow(todayTokens, pd, rate))
+  if not compact then
+    table.insert(children, miniChart(side, pd.daily, pd.daily_costs, rate, opts.scaleMax))
+  end
+  return card(children, { key = `col-{side}`, width = COLUMN_W })
+end
+
+local function accountColumn(side, index, profileName, rate, scaleMax, compact)
   local title = ui.row({ gap = 8, align = "center" }, {
     ui.label({ text = accountTitle(index), fontSize = 15, fontWeight = "bold" }),
   })
@@ -544,39 +655,11 @@ local function accountColumn(side, index, profileName, rate, scaleMax)
     }, { key = `col-{side}`, width = COLUMN_W })
   end
 
-  local todayTokens = (type(pd.daily) == "table" and pd.daily[shared.todayIndex()]) or 0
-  local charging = (tonumber(todayTokens) or 0) > 0
-
-  local windows = shared.windows(pd)
-  local weekOut = nil
-  for _, w in windows do
-    if w.kind ~= "session" and (w.model == nil or w.model == "") and not w.stale and w.percent >= 100 then
-      weekOut = w
-    end
-  end
-  local blocks, sessionPace = {}, nil
-  for _, w in windows do
-    local big = w.kind == "session"
-    if big and not weekOut then sessionPace = paceLabel(w.pace) end
-    table.insert(blocks, gaugeBlock(side, w, big, charging, weekOut))
-  end
-
-  local children = {
-    ui.row({ gap = 8, align = "center" }, {
-      ui.label({ text = accountTitle(index), fontSize = 15, fontWeight = "bold" }),
-      muted(`{shared.planName(pd.subscription, pd.tier)} · {profileName}`, 11),
-    }),
-    ui.row({ gap = 6, align = "end", justify = "center" }, blocks),
-  }
-  if pd.login_expired then
-    table.insert(children, ui.label({ text = shared.loginExpiredText(profileName), fontSize = 11, color = "error", maxLines = 4 }))
-  elseif sessionPace then
-    table.insert(children, ui.label({ text = sessionPace, fontSize = 11, color = "on_surface_variant" }))
-  end
-  table.insert(children, ui.separator({}))
-  table.insert(children, consumptionRow(todayTokens, pd, rate))
-  table.insert(children, miniChart(side, pd.daily, pd.daily_costs, rate, scaleMax))
-  return card(children, { key = `col-{side}`, width = COLUMN_W })
+  return usageCard(pd, rate, {
+    side = side, title = accountTitle(index), scaleMax = scaleMax, compact = compact,
+    subtitle = `{shared.planName(pd.subscription, pd.tier)} · {profileName}`,
+    note = pd.login_expired and shared.loginExpiredText(profileName) or nil,
+  })
 end
 
 -- ── other machines strip ────────────────────────────────────────────────────
@@ -613,10 +696,8 @@ local function machinesStrip(left, right)
   }, { gap = 4, padding = 10 })
 end
 
--- Both accounts added together (the script's top-level aggregate), Year in front.
-local function allBanner(rate)
-  local pd = shared.projection(usage, "all")
-  if not pd then return nil end
+-- Everything of `pd` added together, Year in front.
+local function totalBanner(pd, title, rate)
   local todayTokens = (type(pd.daily) == "table" and pd.daily[shared.todayIndex()]) or 0
   local yearCell = ui.column({ gap = 2, align = "center", flexGrow = 1.4 }, {
     ui.label({ text = `★ {noctalia.tr("year")}`, fontSize = 12, fontWeight = "bold", color = ACCENT }),
@@ -626,7 +707,7 @@ local function allBanner(rate)
   return card({
     ui.row({ gap = 6, align = "center" }, {
       ui.glyph({ name = "sum", size = 14, color = ACCENT }),
-      ui.label({ text = noctalia.tr("all_accounts"), fontSize = 12, fontWeight = "medium" }),
+      ui.label({ text = title, fontSize = 12, fontWeight = "medium" }),
     }),
     ui.row({ align = "end", justify = "space_between" }, {
       statCell(noctalia.tr("today"), todayTokens, pd.today_cost, rate),
@@ -635,6 +716,204 @@ local function allBanner(rate)
       yearCell,
     }),
   }, { gap = 6, padding = 12 })
+end
+
+-- ── Codex and OpenCode ──────────────────────────────────────────────────────
+
+local function toolData(id)
+  local t = type(tools) == "table" and tools[id]
+  return type(t) == "table" and t.found and t or nil
+end
+
+local function machineName(m) return m == "local" and noctalia.tr("this_machine") or m end
+
+local function codexCard(a, n, count, rate, compact, scaleMax)
+  local on = {}
+  for _, m in a.login_on do table.insert(on, machineName(m)) end
+  local plan = a.plan ~= "" and `ChatGPT {shared.shortModelName(a.plan)}` or nil
+  return usageCard(a, rate, {
+    side = `codex{n}`, compact = compact, scaleMax = scaleMax,
+    title = count > 1 and `Codex {n}` or "Codex",
+    subtitle = table.concat({ plan or noctalia.tr("codex_no_login"), #on > 0 and table.concat(on, ", ") or nil }, " · "),
+    noLimits = #a.limits == 0,
+    note = a.status == "expired" and noctalia.tr("codex_expired", { machine = on[1] or "" }) or nil,
+  })
+end
+
+-- This month's models, most used first, as thin bars; then this week's machines.
+local function modelsCard(total, width)
+  local list = shared.modelList(total.month_models)
+  local rows = { ui.label({ text = noctalia.tr("models_this_month"), fontSize = 12, fontWeight = "medium" }) }
+  for i, m in list do
+    if i > 6 then break end
+    table.insert(rows, ui.column({ gap = 3, align = "stretch" }, {
+      ui.row({ gap = 8, align = "center" }, {
+        ui.label({ text = m.name, fontSize = 11, maxLines = 1, flexGrow = 1 }),
+        muted(formatTokens(m.tokens), 11),
+      }),
+      ui.progress({ progress = m.tokens / math.max(1, list[1].tokens), fill = ACCENT, height = 4 }),
+    }))
+  end
+  if #list == 0 then table.insert(rows, muted(noctalia.tr("nothing_this_month"), 11)) end
+  local machines = {}
+  for _, m in shared.modelList(total.machines) do
+    table.insert(machines, `{machineName(m.name)} {formatTokens(m.tokens)}`)
+  end
+  if #machines > 0 then
+    table.insert(rows, ui.separator({}))
+    table.insert(rows, ui.label({ text = `{noctalia.tr("week")} · {table.concat(machines, " · ")}`,
+      fontSize = 11, color = "on_surface_variant", maxLines = 2 }))
+  end
+  if (tonumber(total.unpriced_tokens) or 0) > 0 then
+    table.insert(rows, ui.label({ text = noctalia.tr("unpriced", { tokens = formatTokens(total.unpriced_tokens) }),
+      fontSize = 10, color = "on_surface_variant", maxLines = 2 }))
+  end
+  return card(rows, { key = "models", width = width })
+end
+
+-- Cards two by two; an odd last one keeps its width.
+local function cardRows(cards)
+  local rows = {}
+  for i = 1, #cards, 2 do
+    table.insert(rows, ui.row({ key = `cards-{i}`, gap = 12, align = "stretch" }, { cards[i], cards[i + 1] }))
+  end
+  -- More accounts than the panel can hold: they scroll, the rest stays in view.
+  if #rows > 2 then return { ui.scroll({ flexGrow = 1, gap = 12 }, rows) } end
+  return rows
+end
+
+local function toolMissing(id)
+  local key = tools == nil and "loading_tools" or (tools.error == "python3" and "python_missing") or `{id}_missing`
+  return card({
+    ui.row({ gap = 8, align = "center" }, {
+      ui.glyph({ name = tools == nil and "loader-2" or "terminal-2", size = 20, color = "on_surface_variant" }),
+      ui.label({ text = noctalia.tr(key), fontSize = 12, color = "on_surface_variant", flexGrow = 1, maxLines = 4 }),
+    }),
+  }, { key = `missing-{id}` })
+end
+
+local function codexTab(rate)
+  local t = toolData("codex")
+  if not t then return { toolMissing("codex") } end
+  local cards, scaleMax = {}, 0
+  for _, a in t.accounts do
+    for _, v in a.daily do scaleMax = math.max(scaleMax, tonumber(v) or 0) end
+  end
+  for n, a in t.accounts do table.insert(cards, codexCard(a, n, #t.accounts, rate, false, scaleMax)) end
+  table.insert(cards, modelsCard(t.total, COLUMN_W))
+  local body = cardRows(cards)
+  table.insert(body, totalBanner(t.total, noctalia.tr("all_codex"), rate))
+  return body
+end
+
+local function opencodeTab(rate)
+  local t = toolData("opencode")
+  if not t then return { toolMissing("opencode") } end
+  return {
+    ui.row({ gap = 12, align = "stretch" }, {
+      usageCard(t.total, rate, { side = "opencode", title = "OpenCode", subtitle = noctalia.tr("opencode_note"), noLimits = true, hideNoLimits = true }),
+      modelsCard(t.total, COLUMN_W),
+    }),
+    totalBanner(t.total, noctalia.tr("all_opencode"), rate),
+  }
+end
+
+-- ── All tab ─────────────────────────────────────────────────────────────────
+
+local SUMS = { "today_tokens", "week_tokens", "month_tokens", "year_tokens", "today_cost", "week_cost", "month_cost", "year_cost" }
+
+local function allTab(left, right, rate)
+  local cards = {}
+  for index, name in { left, right } do
+    if shared.findProfile(usage, name) then
+      table.insert(cards, accountColumn(index == 1 and "left" or "right", index, name, rate, 0, true))
+    end
+  end
+  local codex, opencode = toolData("codex"), toolData("opencode")
+  for n, a in codex and codex.accounts or {} do
+    table.insert(cards, codexCard(a, n, #codex.accounts, rate, true))
+  end
+  if opencode then
+    table.insert(cards, usageCard(opencode.total, rate, { side = "opencode", title = "OpenCode", compact = true, noLimits = true }))
+  end
+
+  -- One series per tool, stacked per day; their sum is the banner.
+  local series, sum = {}, { daily = {}, daily_costs = {} }
+  for _, f in SUMS do sum[f] = 0 end
+  for i = 1, 7 do sum.daily[i], sum.daily_costs[i] = 0, 0 end
+  for _, s in {
+    { id = "claude", pd = shared.projection(usage, "all") },
+    { id = "codex", pd = codex and codex.total },
+    { id = "opencode", pd = opencode and opencode.total },
+  } do
+    if s.pd then
+      table.insert(series, s)
+      for _, f in SUMS do sum[f] += tonumber(s.pd[f]) or 0 end
+      for i = 1, 7 do
+        sum.daily[i] += tonumber(s.pd.daily and s.pd.daily[i]) or 0
+        sum.daily_costs[i] += tonumber(s.pd.daily_costs and s.pd.daily_costs[i]) or 0
+      end
+    end
+  end
+
+  local barH, top = 48, math.max(1, unpack(sum.daily))
+  local chart = dayChart("all", barH, function(i, isToday, isHover)
+    local boxes = {}
+    for n = #series, 1, -1 do
+      local v = tonumber(series[n].pd.daily and series[n].pd.daily[i]) or 0
+      if v > 0 then
+        table.insert(boxes, ui.box({ width = isHover and 20 or 16, radius = 2, height = math.max(2, math.floor(v / top * barH)),
+          fill = `{TOOL_COLOR[series[n].id]}/{(isToday or isHover) and "1" or "0.5"}` }))
+      end
+    end
+    return boxes
+  end, function(i, day)
+    local parts = {}
+    for _, s in series do
+      local v = tonumber(s.pd.daily and s.pd.daily[i]) or 0
+      if v > 0 then table.insert(parts, `{noctalia.tr(`tabs.{s.id}`)} {formatTokens(v)}`) end
+    end
+    table.insert(parts, formatCost(sum.daily_costs[i], rate))
+    return `{day} · {table.concat(parts, " · ")}`
+  end)
+
+  local legend = {}
+  for _, s in series do
+    table.insert(legend, ui.row({ gap = 6, align = "center", flexGrow = 1 }, {
+      ui.box({ width = 8, height = 8, radius = 4, fill = TOOL_COLOR[s.id] }),
+      ui.label({ text = noctalia.tr(`tabs.{s.id}`), fontSize = 11, fontWeight = "medium" }),
+      muted(`{formatTokens(s.pd.month_tokens)} · {formatCost(s.pd.month_cost, rate)}`, 11),
+    }))
+  end
+
+  local body = cardRows(cards)
+  table.insert(body, card({
+    ui.row({ gap = 8, align = "center" }, { muted(noctalia.tr("month"), 11), unpack(legend) }),
+    chart,
+  }, { key = "by-tool", gap = 8, padding = 12 }))
+  table.insert(body, totalBanner(sum, noctalia.tr("all_tools"), rate))
+  return body
+end
+
+local function claudeTab(left, right, rate)
+  local scaleMax = 0
+  for _, name in { left, right } do
+    local pd = shared.findProfile(usage, name) and shared.accountProjection(usage, name)
+    if pd and type(pd.daily) == "table" then
+      for _, v in pd.daily do scaleMax = math.max(scaleMax, tonumber(v) or 0) end
+    end
+  end
+  local body = {
+    ui.row({ gap = 12, align = "stretch", flexGrow = 1 }, {
+      accountColumn("left", 1, left, rate, scaleMax),
+      accountColumn("right", 2, right, rate, scaleMax),
+    }),
+  }
+  local all = shared.projection(usage, "all")
+  if all then table.insert(body, totalBanner(all, noctalia.tr("all_accounts"), rate)) end
+  local strip = machinesStrip(left, right)
+  if strip then table.insert(body, strip) end
+  return body
 end
 
 -- ── render ──────────────────────────────────────────────────────────────────
@@ -649,15 +928,16 @@ local function rootColumn(children)
 end
 
 local function notice(glyph, text)
-  host.render(rootColumn({
-    header(),
+  local body = { header() }
+  if not isDesktop then table.insert(body, tabBar()) end
+  table.insert(body,
     card({
       ui.row({ gap = 8, align = "center" }, {
         ui.glyph({ name = glyph, size = 20, color = "on_surface_variant" }),
         ui.label({ text = text, color = "on_surface_variant", flexGrow = 1, maxLines = 3 }),
       }),
-    }),
-  }))
+    }))
+  host.render(rootColumn(body))
 end
 
 local renderNow
@@ -672,18 +952,20 @@ end
 renderNow = function()
   if not isOpen then return end
 
-  if type(status) == "table" and status.available == false then
+  -- The Codex and OpenCode tabs do not need Claude's data (only its exchange rate).
+  local claudeNeeded = tab == "all" or tab == "claude"
+  if claudeNeeded and type(status) == "table" and status.available == false then
     notice("robot-off", status.message ~= "" and status.message or noctalia.tr("unavailable"))
     return
   end
-  if type(usage) ~= "table" then
+  if claudeNeeded and type(usage) ~= "table" then
     notice("robot", noctalia.tr("loading"))
     return
   end
 
   local left = noctalia.getConfig("left_profile") or "default"
   local right = noctalia.getConfig("right_profile") or "pro2"
-  local key = `{tostring(usage)}|{tostring(status)}|{left}|{right}|{os.date("%H:%M")}|`
+  local key = `{tab}|{tostring(tools)}|{tostring(usage)}|{tostring(status)}|{left}|{right}|{os.date("%H:%M")}|`
     .. (hovered and `{hovered.side}{hovered.day}` or "")
   if key == cached.key and cached.root then
     local n = #cached.slots
@@ -697,27 +979,20 @@ renderNow = function()
     return
   end
   buildSlots = {}
-  local rate = usage.usd_eur_rate
+  local rate = type(usage) == "table" and usage.usd_eur_rate or 0
 
-  local scaleMax = 0
-  for _, name in { left, right } do
-    local pd = shared.findProfile(usage, name) and shared.accountProjection(usage, name)
-    if pd and type(pd.daily) == "table" then
-      for _, v in pd.daily do scaleMax = math.max(scaleMax, tonumber(v) or 0) end
-    end
+  local body
+  if tab == "codex" then
+    body = codexTab(rate)
+  elseif tab == "opencode" then
+    body = opencodeTab(rate)
+  elseif tab == "claude" then
+    body = claudeTab(left, right, rate)
+  else
+    body = allTab(left, right, rate)
   end
-
-  local body = {
-    header(),
-    ui.row({ gap = 12, align = "stretch", flexGrow = 1 }, {
-      accountColumn("left", 1, left, rate, scaleMax),
-      accountColumn("right", 2, right, rate, scaleMax),
-    }),
-  }
-  local all = allBanner(rate)
-  if all then table.insert(body, all) end
-  local strip = machinesStrip(left, right)
-  if strip then table.insert(body, strip) end
+  if not isDesktop then table.insert(body, 1, tabBar()) end
+  table.insert(body, 1, header())
   local root = rootColumn(body)
   cached.key, cached.root, cached.slots = key, root, buildSlots
   buildSlots = nil
@@ -736,9 +1011,15 @@ noctalia.state.watch("status", function(value)
   render()
 end)
 
--- Frames of the previous opening: on reopening, the host shows the last tree for a
--- moment and still loads its images, so they are deleted half a second later.
+noctalia.state.watch("tools", function(value)
+  tools = value
+  render()
+end)
+
+-- Frames of the previous opening (or tab): the host shows the last tree for a moment
+-- and still loads its images, so they are deleted half a second later.
 local stale = {}
+local staleAt = 0 -- animation clock from which they can go
 
 local function removeStale()
   for _, f in stale do pcall(noctalia.removeFile, f) end
@@ -753,14 +1034,31 @@ local function retireFrames()
   end
 end
 
-function onOpen(_context)
-  isOpen = true
-  hovered = nil
-  clock = 0
+-- Forget the gauges on screen: the next render starts new ones, rising from empty.
+local function resetGauges()
   retireFrames()
-  frameSeq += 1 -- the frames just deleted are never written again under the same name
-  gauges = {} -- levels rise from empty on every open
+  frameSeq += 1 -- the frames just retired are never written again under the same name
+  gauges = {}
+  hovered = nil
   cached.key = nil
+  staleAt = clock + 500
+end
+
+setTab = function(id)
+  if id == tab or not validTab(id) then return end
+  tab = id
+  noctalia.writeFile(tabFile(), id)
+  resetGauges()
+  render()
+end
+
+-- `noctalia msg panel-open tungsten/claudecode:popout codex` opens on that tab.
+function onOpen(context)
+  isOpen = true
+  if not isDesktop then tab = validTab(context) or tab end
+  clock = 0
+  resetGauges()
+  tools = noctalia.state.get("tools")
   usage = noctalia.state.get("usage")
   status = noctalia.state.get("status")
   host.setNeedsFrameTick(true)
@@ -798,7 +1096,7 @@ function onFrameTick(deltaMs)
     frameSeq += 1
     render()
   end
-  if clock > 500 and #stale > 0 then removeStale() end
+  if clock > staleAt and #stale > 0 then removeStale() end
   calm = math.max(0, calm - dt)
   if (os.clock() - callStart) * 1000 > HEAVY_MS then calm = 500 end
   callStart = nil

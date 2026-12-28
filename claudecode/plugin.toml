@@ -13,8 +13,8 @@
 # Remote machines (optional): ssh, plus rsync or tar, see claude-usage-sync.
 
 id = "tungsten/claudecode"
-name = "Claude Code Usage (comptes)"
-version = "1.5.2"
+name = "AI Usage: Claude, Codex, OpenCode"
+version = "2.0.0"
 # Oldest API level this plugin actually needs. The gate is the surface_container and
 # outline_variant role names (API 43) that ring.luau resolves through noctalia.getColor (31).
 # The rest of the surface sits lower: runAsync, require of a relative module (22),
@@ -23,13 +23,14 @@ plugin_api = 43
 author = "tungsten (based on Nicolas Bellamy's DMS plugin and the jrohland port)"
 license = "MIT"
 icon = "robot"
-description = "Claude Code subscription usage: rate limits, token burn, cost, daily activity and per-model breakdown."
+description = "Usage of Claude Code, Codex and OpenCode in one panel: rate limits, tokens, cost and daily activity, for several accounts and machines."
 tags = ["ai", "development", "indicator", "system", "bar", "desktop", "panel", "service"]
 
 # Every external command the plugin shells out to. jq and curl are the two the service
 # gates on (commandExists) and the only ones a user is likely to be missing; the rest are
 # invoked by get-claude-usage and ship with coreutils / findutils / gawk on every distro.
 dependencies = [
+  "python3",
   "bash",
   "jq",
   "curl",
@@ -246,7 +247,8 @@ entry = "widget.luau"
 id = "popout"
 entry = "panel.luau"
 width = 600
-height = 776
+height = "content"
+max_height = 960
 placement = "attached"
 position = "auto"
 open_near_click = true

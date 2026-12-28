@@ -2,7 +2,8 @@
 # Rapatrie les transcripts Claude Code (*.jsonl des 32 derniers jours) de chaque
 # serveur vers ~/.ccs/instances/<nom>/projects. get-claude-usage compte chaque
 # dossier d'instance comme un profil et additionne la machine au compte local qui a
-# le même accountUuid (fichier .account).
+# le même accountUuid (fichier .account). Rapporte aussi l'usage Codex / OpenCode de
+# chaque serveur (fichier .tools-usage.json, lu par get-tools-usage).
 #
 # Lancé par le service du plugin (réglage « Serveurs distants »), ou à la main.
 #
@@ -13,6 +14,7 @@
 # Prérequis : connexion SSH par clé, sans mot de passe ; rsync en face si possible.
 set -u
 
+PLUGIN_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 DEST_ROOT="$HOME/.ccs/instances"
 STATE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/noctalia-claudecode"
 mkdir -p "$STATE_DIR" "$DEST_ROOT"
@@ -49,6 +51,20 @@ while read -r name target _; do
     name=$(printf '%s' "$name" | tr -cd 'A-Za-z0-9_-')
     [ -n "$name" ] && [ "$name" != "default" ] || { echo "Nom d'hôte invalide" >&2; continue; }
     dest="$DEST_ROOT/$name/projects"
+
+    # Codex et OpenCode : le script s'exécute sur le serveur et ne renvoie que des
+    # totaux (ni transcriptions, ni jetons). Avant les transcriptions Claude, car un
+    # serveur peut n'avoir que Codex.
+    mkdir -p "$DEST_ROOT/$name"
+    tools="$DEST_ROOT/$name/.tools-usage.json"
+    if ssh "${SSH_OPTS[@]}" "$target" 'python3 - --collect' <"$PLUGIN_DIR/get-tools-usage" >"$tools.tmp" 2>/dev/null \
+        && jq -e '.version == 1' "$tools.tmp" >/dev/null 2>&1; then
+        mv -f "$tools.tmp" "$tools"
+    else
+        rm -f "$tools.tmp"
+        echo "$name : Codex/OpenCode non lus (python3 absent ou serveur injoignable)" >&2
+    fi
+
     list=$(mktemp)
 
     # </dev/null : ssh ne doit pas avaler la suite de la liste d'hôtes.

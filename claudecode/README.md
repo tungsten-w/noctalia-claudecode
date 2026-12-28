@@ -1,10 +1,14 @@
-# Claude Code Usage
+# AI Usage: Claude, Codex, OpenCode
 
 Watch your Claude Code subscription burn down without leaving the bar: rate-limit
 windows, token consumption, estimated cost, daily activity and a per-model breakdown,
 refreshed in the background and mirrored into a bar pill, a click panel and a desktop
 tile. Ported from the original [Dank Material Shell plugin](https://github.com/titeya/dms-claudecode)
 by Nicolas Bellamy.
+
+Since 2.0 the click panel has four tabs: **All**, **Claude**, **Codex** and **OpenCode**.
+All shows every account of every tool, the week stacked per tool and the grand total. The
+bar pill and the desktop tile still show Claude.
 
 It reads the usage Anthropic already reports for your own account, using the credentials
 Claude Code holds, so it covers the real subscription rate windows — the 5-hour
@@ -33,10 +37,12 @@ older id `panel`.
 
 ## Requirements
 
-- A Noctalia build at plugin API level 26 or newer.
+- A Noctalia build at plugin API level 43 or newer.
 - An authenticated Claude Code install, i.e. `~/.claude/.credentials.json` exists.
 - `jq` and `curl` on `PATH`. The service checks for both and reports a status instead of
   running when either is missing.
+- `python3` for the Codex and OpenCode tabs (standard library only). Without it, or
+  without either tool, the Claude side works unchanged.
 - `bash`, plus the usual base userland that `get-claude-usage` calls: `awk`, `grep`,
   `date`, `cut`, `tr`, `wc`, `cat`, `head`, `find`, `xargs`, `basename`, `mktemp`,
   `mkdir`, `mv`, `rm`, `seq` and `sort`. These ship with coreutils, findutils and gawk on
@@ -44,7 +50,7 @@ older id `panel`.
 
 ## Usage
 
-Add the **Claude Code Usage** widget to a bar from the Add-widget picker. The pill shows
+Add the **AI Usage: Claude, Codex, OpenCode** widget to a bar from the Add-widget picker. The pill shows
 the chosen rate window as `NN%`, colored by pacing: neutral when you are on or under
 pace, warning when over pace, error when over quota, with an `↑` cue when you are off
 track. Hover it for a summary: the plan, then one row per rate window with how much is
@@ -154,14 +160,15 @@ summed, so week and month totals and costs read about twice as high as they were
 
 - `get-claude-usage` — the data engine, a Bash script. The plugin runs it with `--json`;
   its default `KEY=value` output and the `tests/` suite are preserved unchanged.
-- `service.luau` — headless service: runs the script on the configured interval and
-  publishes the parsed result as `usage` and `status`.
+- `get-tools-usage` — Codex and OpenCode, a Python script. With `--collect` it prints this
+  machine's raw totals; `claude-usage-sync` runs that on each remote over SSH.
+- `service.luau` — headless service: runs both scripts on the configured interval and
+  publishes the parsed results as `usage`, `status` and `tools`.
 - `shared.luau` — formatters, countdown math, pacing model and profile projection,
   required by the three UI entries so they cannot drift on how a number reads.
 - `widget.luau` — the bar pill.
 - `ring.luau` — the pill's circular-progress SVG.
-- `panel.luau` — the click panel.
-- `desktop.luau` — the desktop tile.
+- `panel.luau` — the click panel and the desktop tile.
 
 ## Notes
 
@@ -170,6 +177,15 @@ What this plugin touches, so nothing is a surprise:
 - **Reads** `~/.claude/.credentials.json` for the OAuth token that authorizes the usage
   query, and enumerates `~/.ccs/instances/*` for the profile selector. The token is sent
   only to Anthropic.
+- **Codex**: reads `~/.codex/auth.json` (and `~/.config/codex-accounts/homes/*/auth.json`)
+  for the access token, sent only to `chatgpt.com/backend-api/wham/usage`, an undocumented
+  endpoint, for the account's limits; never refreshes or rewrites it. Reads the session
+  files for tokens. If the endpoint does not answer, the last limits recorded in the
+  sessions are shown.
+- **OpenCode**: opens `~/.local/share/opencode/opencode*.db` read-only.
+- **Remote machines**: `get-tools-usage --collect` runs there through `python3 -`, asks for
+  the Codex limits from there, keeps its session cache in `~/.cache/noctalia-claudecode/`,
+  and returns totals only: no token, no conversation.
 - **Network**: the Anthropic usage API for your account's rate windows; LiteLLM's public
   model-price table to cost the tokens; Frankfurter (ECB rates) for USD to EUR. All over
   HTTPS, on the refresh interval.
@@ -196,7 +212,8 @@ noctalia msg plugins source add claudecode-dev path ~/dev/noctalia-claudecode
 noctalia msg plugins enable tungsten/claudecode
 ```
 
-Run the data-engine tests with `bash tests/test-get-claude-usage.sh`. They mock `curl`,
+Run the data-engine tests with `bash tests/test-get-claude-usage.sh` and
+`python3 tests/test-get-tools-usage.py`. They mock `curl`,
 so they need no network and no credentials.
 
 ## AI assistance

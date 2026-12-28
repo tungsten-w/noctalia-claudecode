@@ -1,0 +1,379 @@
+#!/usr/bin/env python3
+"""Codex and OpenCode usage for the panel's tabs, as one JSON object on stdout.
+
+  get-tools-usage            this machine plus the synced ones, priced, summed per tool
+  get-tools-usage --collect  this machine only, raw: what claude-usage-sync runs on each
+                             remote (`ssh host python3 - --collect < get-tools-usage`),
+                             so neither a login token nor a transcript leaves it
+
+Codex: tokens come from the session files of every Codex home (~/.codex, $CODEX_HOME and
+~/.config/codex-accounts/homes/*, one home per extra account); limits from the endpoint
+the CLI's own /status uses, asked with each home's access token. Tokens are only read,
+never refreshed: a Codex refresh token is single use, so refreshing here would log the
+CLI out. Without an answer, the last limits written in the sessions are used.
+OpenCode: tokens and cost come from its SQLite database. It has no account limits.
+
+The idea of splitting usage per provider and per account comes from frostalia's
+ModelUsage panel (https://github.com/luniiya/frostalia); the code here is written anew.
+"""
+import base64
+import datetime as dt
+import glob
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import sys
+import time
+import urllib.error
+import urllib.request
+
+HOME = os.path.expanduser("~")
+CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME") or HOME + "/.cache", "noctalia-claudecode")
+DATA = os.environ.get("XDG_DATA_HOME") or HOME + "/.local/share"
+SYNCED = HOME + "/.ccs/instances/*/.tools-usage.json"
+LIMITS_URL = "https://chatgpt.com/backend-api/wham/usage"
+PRICES_URL = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
+# Rows are bucketed by quarter hour, the finest step any time zone is offset by, so the
+# machine that draws the panel decides where a day starts, not each server.
+SLOT = 900
+
+
+def read_json(path, default=None):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def write_json(path, value):
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = f"{path}.{os.getpid()}"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(value, f, separators=(",", ":"))
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def num(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
+
+
+def obj(v):
+    return v if isinstance(v, dict) else {}
+
+
+def day_start(d):
+    return dt.datetime.combine(d, dt.time()).timestamp()
+
+
+def year_window(today):
+    """First day needed: Jan 1st, or this week's Monday when the week began last year."""
+    return min(today.replace(month=1, day=1), today - dt.timedelta(days=today.weekday()))
+
+
+# --- Codex ---------------------------------------------------------------------
+
+def jwt(token):
+    """Claims of a JWT, unverified: only used to tell the user's own accounts apart."""
+    try:
+        part = token.split(".")[1]
+        return obj(json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))))
+    except (AttributeError, IndexError, ValueError):
+        return {}
+
+
+def account_key(user, workspace):
+    """Same on every machine, and says nothing about the account by itself."""
+    return hashlib.sha256(f"{user}:{workspace}".encode()).hexdigest()[:12] if user and workspace else ""
+
+
+def codex_homes():
+    homes = [os.environ.get("CODEX_HOME") or "", HOME + "/.codex"]
+    homes += sorted(glob.glob(HOME + "/.config/codex-accounts/homes/*/"))
+    return list(dict.fromkeys(os.path.realpath(h) for h in homes if h and os.path.isdir(h)))
+
+
+def codex_login(home):
+    auth = obj(read_json(home + "/auth.json"))
+    tokens = obj(auth.get("tokens"))
+    claims = obj(jwt(tokens.get("id_token")).get("https://api.openai.com/auth"))
+    workspace = claims.get("chatgpt_account_id")
+    return {
+        "key": account_key(claims.get("chatgpt_user_id") or claims.get("user_id"), workspace),
+        "plan": claims.get("chatgpt_plan_type") or "",
+        "token": tokens.get("access_token") or "",
+        "workspace": tokens.get("account_id") or workspace or "",
+    }
+
+
+def limit_rows(rate, primary, secondary, seconds, reset):
+    """Both shapes Codex uses (endpoint and session files) -> rows like get-claude-usage's."""
+    rows = []
+    for name in (primary, secondary):
+        w = obj(obj(rate).get(name))
+        if not w or "used_percent" not in w:
+            continue
+        span, pct = seconds(w), num(w["used_percent"])
+        at = w.get(reset)
+        session = span <= 86400
+        rows.append({
+            "kind": "session" if session else "weekly_all", "group": "session" if session else "weekly",
+            "model": "", "percent": pct, "severity": "critical" if pct >= 100 else "normal",
+            "resets_at": dt.datetime.fromtimestamp(at, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if num(at) else "",
+            "is_active": False,
+        })
+    return rows
+
+
+def fetch_limits(login):
+    """(rows, plan, status); status is "expired" when the token is refused."""
+    if not login["token"]:
+        return [], "", ""
+    req = urllib.request.Request(LIMITS_URL, headers={
+        "Authorization": "Bearer " + login["token"], "chatgpt-account-id": login["workspace"],
+        "Accept": "application/json", "User-Agent": "codex-cli"})
+    try:
+        with urllib.request.urlopen(req, timeout=8) as r:
+            body = obj(json.load(r))
+    except urllib.error.HTTPError as e:
+        return [], "", "expired" if e.code in (401, 403) else ""
+    except (OSError, ValueError):
+        return [], "", ""
+    rows = limit_rows(body.get("rate_limit"), "primary_window", "secondary_window",
+                      lambda w: num(w.get("limit_window_seconds")), "reset_at")
+    return rows, body.get("plan_type") or "", ""
+
+
+def epoch(stamp):
+    try:
+        return dt.datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0
+
+
+def codex_file(path):
+    """One session file -> {"rows": [[slot, owner, model, in, out, cached, written, id]], "limits": [ts, rows]}.
+
+    Codex counts cached input inside input_tokens and reasoning inside output_tokens.
+    Older versions write no token_usage_record: their token_count events are used, one per
+    change of the running total. The owner is the account that created the session; one
+    resumed after a login switch stays on it, nothing in the file says otherwise."""
+    owner = session = model = ""
+    records, events, limits, last_total = [], [], [0, []], None
+
+    def row(stamp, name, u, ident):
+        cached, written = num(u.get("cached_input_tokens")), num(u.get("cache_write_input_tokens"))
+        return [int(epoch(stamp) // SLOT), owner, name or "unknown", max(0, num(u.get("input_tokens")) - cached - written),
+                num(u.get("output_tokens")), cached, written, ident]
+
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            head = line[:300]
+            if not any(k in head for k in ('"session_meta"', '"turn_context"', '"token_usage_record"', '"token_count"')):
+                continue
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            rec = obj(rec)
+            kind, p, stamp = rec.get("type"), obj(rec.get("payload")), rec.get("timestamp")
+            if kind == "session_meta":
+                owner = account_key(p.get("creator_user_id"), p.get("creator_account_id")) or owner
+                session = str(p.get("id") or session)
+            elif kind == "turn_context":
+                model = p.get("model") or model
+            elif kind == "token_usage_record":
+                records.append(row(stamp, p.get("model") or model, obj(p.get("usage")), str(p.get("response_id") or "")))
+            elif kind == "event_msg" and p.get("type") == "token_count":
+                info = obj(p.get("info"))
+                total = obj(info.get("total_token_usage")).get("total_tokens")
+                if total is not None and total != last_total:
+                    last_total = total
+                    events.append(row(stamp, model, obj(info.get("last_token_usage")), f"{session}:{total}"))
+                got = limit_rows(p.get("rate_limits"), "primary", "secondary",
+                                 lambda w: num(w.get("window_minutes")) * 60, "resets_at")
+                if got:
+                    limits = [epoch(stamp), got]
+    return {"rows": records or events, "limits": limits}
+
+
+def collect_codex(since):
+    # Session files grow for the whole year and are rarely touched again: keep their rows.
+    cache_path = os.path.join(CACHE, "codex-rows-v1.json")
+    old, cache = obj(read_json(cache_path)), {}
+    accounts, rows, seen = {}, {}, set()
+    for home in codex_homes():
+        login = codex_login(home)
+        recorded = [0, []]
+        for path in glob.glob(home + "/sessions/**/*.jsonl", recursive=True) + glob.glob(home + "/archived_sessions/**/*.jsonl", recursive=True):
+            try:
+                st = os.stat(path)
+                if st.st_mtime < since:
+                    continue
+                sig = [st.st_mtime_ns, st.st_size]
+                hit = obj(old.get(path))
+                entry = hit if hit.get("sig") == sig else {"sig": sig, **codex_file(path)}
+            except OSError:
+                continue
+            cache[path] = entry
+            recorded = max(recorded, entry["limits"], key=lambda r: r[0])
+            for slot, owner, model, inp, out, cached, written, ident in entry["rows"]:
+                # A forked or resumed session repeats the records of the one it came from.
+                if ident and ident in seen:
+                    continue
+                seen.add(ident)
+                total = rows.setdefault((slot, owner or login["key"], model), [0, 0, 0, 0, 0])
+                for i, v in enumerate((inp, out, cached, written, 1)):
+                    total[i] += v
+        if login["key"] and login["key"] not in accounts:
+            limits, plan, status = fetch_limits(login)
+            accounts[login["key"]] = {"plan": plan or login["plan"], "status": status, "limits": limits or recorded[1]}
+    if cache != old:
+        write_json(cache_path, cache)
+    return {"accounts": accounts, "rows": [[*k, *v, 0] for k, v in rows.items()]}
+
+
+# --- OpenCode --------------------------------------------------------------------
+
+# v2 keeps messages in session_message, v1 in message; an upgraded database has both.
+OPENCODE_SQL = {
+    "session_message": "SELECT id, time_created, json_extract(data,'$.model.providerID'), json_extract(data,'$.model.id'), {f} "
+                       "FROM session_message WHERE type='assistant' AND time_created >= ?",
+    "message": "SELECT id, time_created, json_extract(data,'$.providerID'), json_extract(data,'$.modelID'), {f} "
+               "FROM message WHERE json_extract(data,'$.role')='assistant' AND time_created >= ?",
+}
+OPENCODE_FIELDS = ", ".join(f"json_extract(data,'$.{k}')" for k in (
+    "tokens.input", "tokens.output", "tokens.reasoning", "tokens.cache.read", "tokens.cache.write", "cost"))
+
+
+def collect_opencode(since):
+    rows, seen = {}, set()
+    for path in glob.glob(DATA + "/opencode/opencode*.db"):
+        try:
+            db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+        except sqlite3.Error:
+            continue
+        for sql in OPENCODE_SQL.values():
+            try:
+                for ident, ms, provider, model, inp, out, think, cached, written, cost in db.execute(
+                        sql.format(f=OPENCODE_FIELDS), (int(since * 1000),)):
+                    if ident in seen:
+                        continue
+                    seen.add(ident)
+                    total = rows.setdefault((int(ms // 1000 // SLOT), "", f"{provider}/{model}"), [0, 0, 0, 0, 0, 0])
+                    for i, v in enumerate((num(inp), num(out) + num(think), num(cached), num(written), 1, num(cost))):
+                        total[i] += v
+            except sqlite3.Error:
+                continue  # the table is absent in this version
+        db.close()
+    return {"accounts": {}, "rows": [[*k, *v] for k, v in rows.items()]}
+
+
+def collect(today):
+    since = day_start(year_window(today)) - 86400  # a day more: this machine's zone may differ
+    return {"version": 1, "codex": collect_codex(since), "opencode": collect_opencode(since)}
+
+
+# --- report ------------------------------------------------------------------------
+
+def load_prices(today):
+    """USD per token of OpenAI's models, from LiteLLM, fetched once a day."""
+    path = os.path.join(CACHE, "tool-prices-v1.json")
+    cached = obj(read_json(path))
+    if cached.get("day") == str(today):
+        return obj(cached.get("models"))
+    try:
+        with urllib.request.urlopen(PRICES_URL, timeout=10) as r:
+            raw = obj(json.load(r))
+    except (OSError, ValueError):
+        return obj(cached.get("models"))
+    models = {}
+    for name, v in raw.items():
+        v = obj(v)
+        inp, out = num(v.get("input_cost_per_token")), num(v.get("output_cost_per_token"))
+        if re.match(r"(gpt-|codex-|o\d)", name) and inp and out:
+            models[name] = [inp, out, num(v.get("cache_read_input_token_cost")) or inp,
+                            num(v.get("cache_creation_input_token_cost")) or inp]
+    if models:
+        write_json(path, {"day": str(today), "models": models})
+    return models or obj(cached.get("models"))
+
+
+def blank():
+    t = {f"{p}_{k}": 0 for p in ("today", "week", "month", "year") for k in ("tokens", "cost")}
+    return {**t, "week_messages": 0, "unpriced_tokens": 0, "daily": [0] * 7, "daily_costs": [0] * 7,
+            "week_models": {}, "month_models": {}, "machines": {}}
+
+
+def add(t, row, today, prices, machine):
+    slot, _, model, inp, out, cached, written, count, cost = row
+    day = dt.date.fromtimestamp(slot * SLOT)
+    tokens = inp + out + cached + written
+    if prices is not None:
+        p = prices.get(model)
+        if p:
+            cost = inp * p[0] + out * p[1] + cached * p[2] + written * p[3]
+        elif day.year == today.year:
+            t["unpriced_tokens"] += tokens
+    week = today - dt.timedelta(days=today.weekday())
+    for name, inside in (("today", day == today), ("week", week <= day <= today),
+                         ("month", (day.year, day.month) == (today.year, today.month)), ("year", day.year == today.year)):
+        if inside:
+            t[name + "_tokens"] += tokens
+            t[name + "_cost"] += cost
+    if week <= day <= today:
+        t["week_messages"] += count
+        t["daily"][day.weekday()] += tokens
+        t["daily_costs"][day.weekday()] += cost
+        t["week_models"][model] = t["week_models"].get(model, 0) + tokens
+        t["machines"][machine] = t["machines"].get(machine, 0) + tokens
+    if (day.year, day.month) == (today.year, today.month):
+        t["month_models"][model] = t["month_models"].get(model, 0) + tokens
+
+
+def report(machines, today, prices):
+    out = {}
+    for tool in ("codex", "opencode"):
+        total, accounts, found = blank(), {}, False
+        for machine, data in machines:
+            part = obj(obj(data).get(tool))
+            for key, info in obj(part.get("accounts")).items():
+                found = True
+                a = accounts.setdefault(key, {**blank(), "plan": "", "status": "", "limits": [], "login_on": []})
+                a["login_on"].append(machine)
+                info = obj(info)
+                # The first machine with live limits speaks for the account: they are the same everywhere.
+                if not a["limits"] or (a["status"] and not info.get("status")):
+                    a.update(plan=info.get("plan") or a["plan"], status=info.get("status") or "", limits=info.get("limits") or a["limits"])
+            for row in part.get("rows") or []:
+                if not (isinstance(row, list) and len(row) == 9 and all(isinstance(v, (int, float)) for v in row[:1] + row[3:])):
+                    continue
+                found = True
+                tariff = prices if tool == "codex" else None
+                add(total, row, today, tariff, machine)
+                if tool == "codex":
+                    add(accounts.setdefault(row[1], {**blank(), "plan": "", "status": "", "limits": [], "login_on": []}),
+                        row, today, tariff, machine)
+        ranked = sorted(accounts.items(), key=lambda kv: (not kv[1]["login_on"], -kv[1]["year_tokens"]))
+        out[tool] = {"found": found, "total": total, "accounts": [{"id": k, **v} for k, v in ranked]}
+    return out
+
+
+def main():
+    today = dt.date.today()
+    here = collect(today)
+    if "--collect" in sys.argv[1:]:
+        json.dump(here, sys.stdout, separators=(",", ":"))
+        return
+    machines = [("local", here)]
+    machines += [(os.path.basename(os.path.dirname(p)), read_json(p)) for p in sorted(glob.glob(SYNCED))]
+    json.dump(report(machines, today, load_prices(today)), sys.stdout, separators=(",", ":"))
+
+
+if __name__ == "__main__":
+    main()

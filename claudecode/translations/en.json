@@ -152,5 +152,27 @@
   "in_time": "in {time}",
   "last_7_days": "Last 7 days",
   "other_machines": "Other machines",
-  "other_machines_note": "this week · → = counted in that account"
+  "other_machines_note": "this week · → = counted in that account",
+  "title_panel": "AI Usage",
+  "tabs": {
+    "all": "All",
+    "claude": "Claude",
+    "codex": "Codex",
+    "opencode": "OpenCode"
+  },
+  "this_machine": "this machine",
+  "no_limits": "No usage limit reported",
+  "codex_no_login": "no login found",
+  "codex_expired": "Login expired: open Codex on {machine}",
+  "codex_missing": "No Codex usage yet. Install the Codex CLI, then run: codex login",
+  "opencode_missing": "No OpenCode usage yet. Install OpenCode and start a session: opencode",
+  "python_missing": "Codex and OpenCode usage needs python3",
+  "loading_tools": "Loading Codex and OpenCode usage…",
+  "opencode_note": "billed per token",
+  "models_this_month": "Models this month",
+  "nothing_this_month": "Nothing this month",
+  "unpriced": "{tokens} tokens this year have no public price: not in the cost",
+  "all_codex": "Codex · all accounts and machines",
+  "all_opencode": "OpenCode · all machines",
+  "all_tools": "All · Claude + Codex + OpenCode"
 }
