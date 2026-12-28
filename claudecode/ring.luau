@@ -96,7 +96,7 @@ end
 local previous = {} -- last ring file written, per profile tag
 
 -- One ring: `spec` is { frac = 0..1, role = palette role for the arc,
--- inner = optional { frac, role, opacity } pie drawn in the middle }. Returns an
+-- track = optional role for the empty part, inner = optional { frac, role, opacity } pie drawn in the middle }. Returns an
 -- absolute path to a ready SVG, or nil when one cannot be written (the caller
 -- falls back to the glyph pill).
 function M.path(spec, opts)
@@ -109,7 +109,7 @@ function M.path(spec, opts)
 
   local frac = tonumber(spec.frac) or 0
   if frac < 0 then frac = 0 elseif frac > 1 then frac = 1 end
-  local track = M.color("surface_container", opts.trackColor, true)
+  local track = M.color(spec.track or "surface_container", opts.trackColor, true)
   local fill = M.color(spec.role, opts.fillColor, false)
   local inner = nil
   if spec.inner then

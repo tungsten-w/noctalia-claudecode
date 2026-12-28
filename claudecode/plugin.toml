@@ -14,7 +14,7 @@
 
 id = "tungsten/claudecode"
 name = "AI Usage: Claude, Codex, OpenCode"
-version = "2.0.0"
+version = "2.1.0"
 # Oldest API level this plugin actually needs. The gate is the surface_container and
 # outline_variant role names (API 43) that ring.luau resolves through noctalia.getColor (31).
 # The rest of the surface sits lower: runAsync, require of a relative module (22),

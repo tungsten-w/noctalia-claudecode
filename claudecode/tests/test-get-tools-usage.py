@@ -143,6 +143,8 @@ class ToolsUsage(unittest.TestCase):
         t = self.report()["opencode"]["total"]
         self.assertEqual((t["today_tokens"], t["today_cost"], t["week_messages"]), (240, 0.75, 2))
         self.assertEqual(t["week_models"], {"p/m": 240})
+        self.assertEqual(t["peak_day_tokens"], 240)
+        self.assertEqual((t["year_models"], t["year_model_costs"]), ({"p/m": 240}, {"p/m": 0.75}))
 
     def test_week_spanning_new_year(self):
         login(self.codex, "u1")

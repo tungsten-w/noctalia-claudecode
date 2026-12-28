@@ -306,8 +306,8 @@ def load_prices(today):
 
 def blank():
     t = {f"{p}_{k}": 0 for p in ("today", "week", "month", "year") for k in ("tokens", "cost")}
-    return {**t, "week_messages": 0, "unpriced_tokens": 0, "daily": [0] * 7, "daily_costs": [0] * 7,
-            "week_models": {}, "month_models": {}, "machines": {}}
+    return {**t, "days": {}, "week_messages": 0, "unpriced_tokens": 0, "daily": [0] * 7, "daily_costs": [0] * 7,
+            "week_models": {}, "month_models": {}, "year_models": {}, "year_model_costs": {}, "machines": {}}
 
 
 def add(t, row, today, prices, machine):
@@ -334,6 +334,10 @@ def add(t, row, today, prices, machine):
         t["machines"][machine] = t["machines"].get(machine, 0) + tokens
     if (day.year, day.month) == (today.year, today.month):
         t["month_models"][model] = t["month_models"].get(model, 0) + tokens
+    if day.year == today.year:
+        t["days"][day] = t["days"].get(day, 0) + tokens
+        t["year_models"][model] = t["year_models"].get(model, 0) + tokens
+        t["year_model_costs"][model] = t["year_model_costs"].get(model, 0) + cost
 
 
 def report(machines, today, prices):
@@ -359,6 +363,8 @@ def report(machines, today, prices):
                 if tool == "codex":
                     add(accounts.setdefault(row[1], {**blank(), "plan": "", "status": "", "limits": [], "login_on": []}),
                         row, today, tariff, machine)
+        for t in (total, *accounts.values()):
+            t["peak_day_tokens"] = max(t.pop("days").values(), default=0)
         ranked = sorted(accounts.items(), key=lambda kv: (not kv[1]["login_on"], -kv[1]["year_tokens"]))
         out[tool] = {"found": found, "total": total, "accounts": [{"id": k, **v} for k, v in ranked]}
     return out

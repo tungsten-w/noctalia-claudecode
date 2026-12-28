@@ -635,7 +635,7 @@ local function usageCard(pd, rate, opts)
   if not compact then
     table.insert(children, miniChart(side, pd.daily, pd.daily_costs, rate, opts.scaleMax))
   end
-  return card(children, { key = `col-{side}`, width = COLUMN_W })
+  return card(children, { key = `col-{side}`, width = opts.width or COLUMN_W })
 end
 
 local function accountColumn(side, index, profileName, rate, scaleMax, compact)
@@ -740,21 +740,38 @@ local function codexCard(a, n, count, rate, compact, scaleMax)
   })
 end
 
--- This month's models, most used first, as thin bars; then this week's machines.
-local function modelsCard(total, width)
-  local list = shared.modelList(total.month_models)
-  local rows = { ui.label({ text = noctalia.tr("models_this_month"), fontSize = 12, fontWeight = "medium" }) }
-  for i, m in list do
-    if i > 6 then break end
-    table.insert(rows, ui.column({ gap = 3, align = "stretch" }, {
+local MODEL_ROWS = 8 -- models shown at once; past that the list scrolls
+
+-- Every model used, most used first, as horizontal bars; then this week's machines.
+-- A column card lists this month; wide (rate given) lists the whole year with the cost.
+local function modelsCard(total, width, rate)
+  local wide = rate ~= nil
+  local list = shared.modelList(wide and total.year_models or total.month_models)
+  local rows = { ui.label({ text = noctalia.tr(wide and "models_this_year" or "models_this_month"), fontSize = 12, fontWeight = "medium" }) }
+  local bars = {}
+  for _, m in list do
+    local value = formatTokens(m.tokens)
+    if wide then
+      local month = tonumber(total.month_models[m.name]) or 0
+      value = `{noctalia.tr("month")} {formatTokens(month)} · {noctalia.tr("year")} {value} · {formatCost(total.year_model_costs[m.name], rate)}`
+    end
+    table.insert(bars, ui.column({ key = `model-{m.name}`, gap = 3, align = "stretch" }, {
       ui.row({ gap = 8, align = "center" }, {
         ui.label({ text = m.name, fontSize = 11, maxLines = 1, flexGrow = 1 }),
-        muted(formatTokens(m.tokens), 11),
+        muted(value, 11),
       }),
-      ui.progress({ progress = m.tokens / math.max(1, list[1].tokens), fill = ACCENT, height = 4 }),
+      ui.progress({ progress = m.tokens / math.max(1, list[1].tokens), fill = ACCENT, height = wide and 6 or 4 }),
     }))
   end
-  if #list == 0 then table.insert(rows, muted(noctalia.tr("nothing_this_month"), 11)) end
+  if #list > MODEL_ROWS then
+    -- In a content-sized panel a scroll takes its content's height: the column bounds it.
+    table.insert(rows, ui.column({ key = "models-box", height = MODEL_ROWS * 34, clip = true, align = "stretch" }, {
+      ui.scroll({ key = "models-scroll", flexGrow = 1, gap = 10 }, bars),
+    }))
+  else
+    for _, b in bars do table.insert(rows, b) end
+  end
+  if #list == 0 then table.insert(rows, muted(noctalia.tr(wide and "nothing_this_year" or "nothing_this_month"), 11)) end
   local machines = {}
   for _, m in shared.modelList(total.machines) do
     table.insert(machines, `{machineName(m.name)} {formatTokens(m.tokens)}`)
@@ -810,10 +827,9 @@ local function opencodeTab(rate)
   local t = toolData("opencode")
   if not t then return { toolMissing("opencode") } end
   return {
-    ui.row({ gap = 12, align = "stretch" }, {
-      usageCard(t.total, rate, { side = "opencode", title = "OpenCode", subtitle = noctalia.tr("opencode_note"), noLimits = true, hideNoLimits = true }),
-      modelsCard(t.total, COLUMN_W),
-    }),
+    usageCard(t.total, rate, { side = "opencode", title = "OpenCode", subtitle = noctalia.tr("opencode_note"),
+      noLimits = true, hideNoLimits = true, width = 2 * COLUMN_W + 12 }),
+    modelsCard(t.total, 2 * COLUMN_W + 12, rate),
     totalBanner(t.total, noctalia.tr("all_opencode"), rate),
   }
 end

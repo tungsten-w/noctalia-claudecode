@@ -30,10 +30,26 @@ Une fiole à 100 % déborde : le liquide passe le bord, coule le long de la paro
 | **All** | Une petite carte par compte, tous outils confondus, la semaine empilée par outil et le total général. |
 | **Claude** | Les deux comptes côte à côte, leur total et les autres machines. |
 | **Codex** | Une carte par compte ChatGPT (limites 5 h et semaine), les modèles du mois, le total. |
-| **OpenCode** | Tokens et coût (pas de limite : OpenCode n'en communique pas), les modèles du mois, le total. |
+| **OpenCode** | Tokens et coût (pas de limite : OpenCode n'en communique pas), tous les modèles utilisés dans l'année avec une jauge chacun, le total. |
+
+<p align="center"><img src="screenshots/tab-opencode.png" alt="Onglet OpenCode : tous les modèles de l'année, une barre chacun" width="360"></p>
 
 Le dernier onglet ouvert est retenu. Pour en ouvrir un précis depuis un raccourci :
 `noctalia msg panel-open tungsten/claudecode:popout codex`.
+
+### Pastilles de la barre
+
+<p align="center"><img src="screenshots/bar-tools.png" alt="Pastilles : deux comptes Claude, Codex, OpenCode" width="208"></p>
+
+Chaque pastille a un réglage « Profile » : un compte Claude (`default`, `pro1`…), `codex`
+(`codex:2` pour le deuxième compte) ou `opencode`. OpenCode n'a pas de limite : son anneau
+compare les tokens du jour au jour le plus chargé de l'année. Pour qu'une pastille ouvre
+son onglet, dans `settings.toml` :
+
+```toml
+[widget.pill_codex.actions]
+left = "panel-toggle tungsten/claudecode:popout codex"
+```
 
 ## Fonctions
 

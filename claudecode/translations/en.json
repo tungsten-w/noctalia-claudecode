@@ -97,7 +97,7 @@
     },
     "profile": {
       "label": "Profile",
-      "description": "Account whose limits this pill shows: default (~/.claude) or a ~/.ccs/instances folder name."
+      "description": "What this pill shows: a Claude account (default for ~/.claude, or a ~/.ccs/instances folder name), codex (codex:2 for the second account) or opencode. OpenCode has no limit: its ring is today against your busiest day."
     },
     "left_profile": {
       "label": "Left panel column (Pro 1)",
@@ -174,5 +174,8 @@
   "unpriced": "{tokens} tokens this year have no public price: not in the cost",
   "all_codex": "Codex · all accounts and machines",
   "all_opencode": "OpenCode · all machines",
-  "all_tools": "All · Claude + Codex + OpenCode"
+  "all_tools": "All · Claude + Codex + OpenCode",
+  "models_this_year": "All models · this year",
+  "nothing_this_year": "Nothing this year",
+  "busiest_day": "Busiest day"
 }

@@ -7,8 +7,9 @@ tile. Ported from the original [Dank Material Shell plugin](https://github.com/t
 by Nicolas Bellamy.
 
 Since 2.0 the click panel has four tabs: **All**, **Claude**, **Codex** and **OpenCode**.
-All shows every account of every tool, the week stacked per tool and the grand total. The
-bar pill and the desktop tile still show Claude.
+All shows every account of every tool, the week stacked per tool and the grand total. A bar pill
+shows a Claude account, `codex` or `opencode` (its Profile setting); the desktop tile
+shows Claude.
 
 It reads the usage Anthropic already reports for your own account, using the credentials
 Claude Code holds, so it covers the real subscription rate windows — the 5-hour

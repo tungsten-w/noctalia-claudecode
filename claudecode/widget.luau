@@ -24,6 +24,7 @@ local PANEL_ID = "tungsten/claudecode:popout"
 
 local usage = noctalia.state.get("usage")
 local status = noctalia.state.get("status")
+local tools = noctalia.state.get("tools")
 
 -- Settings are re-read every render so a change in the widget's settings panel
 -- lands on the next tick without a reload.
@@ -58,13 +59,48 @@ local function profileUsage(u, name)
   return v
 end
 
+-- profile = "codex" (first account), "codex:2"… or "opencode": the same pill for a tool of
+-- get-tools-usage, in the shape profileUsage returns. nil for a Claude profile name;
+-- false while there is no data for the tool.
+local function toolUsage(name, rate)
+  local tool, n = name:match("^(codex):?(%d*)$")
+  if name == "opencode" then tool = name end
+  if not tool then return nil end
+  local t = type(tools) == "table" and tools[tool]
+  if type(t) ~= "table" or not t.found then return false end
+  local a = tool == "opencode" and t.total or t.accounts[tonumber(n) or 1]
+  if not a then return false end
+  local v = table.clone(a)
+  v.tool, v.usd_eur_rate = tool, rate
+  v.plan_label = tool == "codex" and `ChatGPT {shared.shortModelName(a.plan)}` or "OpenCode"
+  v.five_hour_window = false
+  for _, w in a.limits or {} do
+    if w.kind == "session" then
+      v.five_hour_window, v.five_hour_util, v.five_hour_reset = true, w.percent, w.resets_at
+    else
+      v.seven_day_util, v.seven_day_reset = w.percent, w.resets_at
+    end
+  end
+  v.no_limits = #(a.limits or {}) == 0
+  return v
+end
+
 -- ── render ─────────────────────────────────────────────────────────────────
 
 local function render()
   local cfg = config()
 
+  local tool = toolUsage(cfg.profile, type(usage) == "table" and usage.usd_eur_rate or 0)
+  if tool == false then
+    barWidget.setGlyph(cfg.profile == "opencode" and "terminal-2" or "brand-openai")
+    barWidget.setGlyphColor("on_surface_variant")
+    barWidget.setText("")
+    barWidget.setTooltip(noctalia.tr(tools == nil and "loading_tools" or (cfg.profile == "opencode" and "opencode_missing" or "codex_missing")))
+    return
+  end
+
   -- Dependency / load failures: show a muted error glyph.
-  if type(status) == "table" and status.available == false then
+  if not tool and type(status) == "table" and status.available == false then
     barWidget.setGlyph("robot-off")
     barWidget.setGlyphColor("on_surface_variant")
     barWidget.setText("")
@@ -72,7 +108,7 @@ local function render()
     return
   end
 
-  if type(usage) ~= "table" then
+  if not tool and type(usage) ~= "table" then
     if cfg.showGlyph or cfg.style ~= "glyph_text" then barWidget.setGlyph("robot") end
     barWidget.setGlyphColor("on_surface_variant")
     barWidget.setText("…")
@@ -82,7 +118,7 @@ local function render()
   end
 
   local allUsage = usage
-  local usage = profileUsage(allUsage, cfg.profile)
+  local usage = tool or profileUsage(allUsage, cfg.profile)
   if not usage then
     barWidget.setGlyph("robot-off")
     barWidget.setGlyphColor("on_surface_variant")
@@ -138,6 +174,15 @@ local function render()
     tracked = { p = pFive, reset = usage.five_hour_reset }
   end
 
+  -- No limit to fill the ring with (OpenCode): today against the busiest day of the year.
+  local todayTokens = tonumber(type(usage.daily) == "table" and usage.daily[shared.todayIndex()]) or 0
+  if usage.no_limits then
+    metric, text = "tokens", formatTokens(todayTokens)
+    shown = { { status = "unknown" } }
+    arc = { pct = 100 * todayTokens / math.max(1, tonumber(usage.peak_day_tokens) or 0), p = shown[1] }
+    tracked = { p = shown[1] }
+  end
+
   -- pill_extras rides beside the percentage, describing the window the ring
   -- tracks — the 5-hour one under "both", the same one the arc follows, so the
   -- countdown never belongs to a different window than the ring does.
@@ -181,12 +226,16 @@ local function render()
       opacity = (st == "over" or st == "over_quota") and 1 or 0.55,
     }
   end
+  -- Without a limit the ring is often empty, and the usual track is the bar's own color:
+  -- an outline and a faint disc keep the pill visible.
+  if usage.no_limits then inner = { frac = 0, role = "on_surface", opacity = 1 } end
   local ringPath = nil
   if cfg.style == "ring" or cfg.style == "ring_text" then
     ringPath = ring.path({
       frac = arc.pct / 100,
       role = paceColor(arc.p.status, "on_surface"),
       inner = inner,
+      track = usage.no_limits and "outline_variant" or nil,
     }, {
       size = cfg.size,
       thickness = cfg.thickness,
@@ -212,7 +261,6 @@ local function render()
   -- shell lays those out as a two-column grid, so the labels and the numbers
   -- line up instead of drifting with the width of each line.
   local rate = usage.usd_eur_rate
-  local todayTokens = (type(usage.daily) == "table" and usage.daily[shared.todayIndex()]) or 0
 
   local rows = {}
   local function row(key, value) table.insert(rows, { key = key, value = value }) end
@@ -220,7 +268,7 @@ local function render()
   row(noctalia.tr("profile"), cfg.profile)
 
   -- Header: the plan on the right, so it reads as this account's identity.
-  row(noctalia.tr("plan"), shared.planName(usage.subscription_type, usage.rate_limit_tier))
+  row(noctalia.tr("plan"), usage.plan_label or shared.planName(usage.subscription_type, usage.rate_limit_tier))
 
   -- One row per window the API enforces, including a model-scoped week when the
   -- plan has one: "16%  ·  3h 26m (19:29)" — how much is gone, how long is left,
@@ -232,7 +280,7 @@ local function render()
   -- the pace phrase, which the column was truncating anyway and which the pill's
   -- own color and the panel both still carry, and the weekday in front of the
   -- reset time, which the countdown beside it already tells you.
-  for _, w in shared.windows(usage) do
+  for _, w in usage.no_limits and {} or shared.windows(usage) do
     local value = `{round(w.percent)}%`
     local countdown = shared.formatCountdownShort(w.resetIso)
     if countdown then
@@ -244,6 +292,10 @@ local function render()
 
   row(noctalia.tr("today"), `{formatTokens(todayTokens)}  ({formatCost(usage.today_cost, rate)})`)
   row(noctalia.tr("week"), `{formatTokens(usage.week_tokens)}  ({formatCost(usage.week_cost, rate)})`)
+  if usage.no_limits then
+    row(noctalia.tr("month"), `{formatTokens(usage.month_tokens)}  ({formatCost(usage.month_cost, rate)})`)
+    row(noctalia.tr("busiest_day"), formatTokens(usage.peak_day_tokens))
+  end
 
   barWidget.setTooltip(rows)
 end
@@ -257,6 +309,11 @@ end)
 
 noctalia.state.watch("status", function(value)
   status = value
+  render()
+end)
+
+noctalia.state.watch("tools", function(value)
+  tools = value
   render()
 end)
 
