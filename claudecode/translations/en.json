@@ -177,5 +177,15 @@
   "all_tools": "All · Claude + Codex + OpenCode",
   "models_this_year": "All models · this year",
   "nothing_this_year": "Nothing this year",
-  "busiest_day": "Busiest day"
+  "busiest_day": "Busiest day",
+  "other_models": "Other models",
+  "switch": {
+    "current": "Claude Code uses {name} on this machine",
+    "unknown": "Claude Code uses another account on this machine",
+    "button": "Switch to {name}",
+    "busy": "Switching…",
+    "login_needed": "No valid login kept for this account. Run once: CLAUDE_CONFIG_DIR=~/.ccs/instances/{profile} claude auth login",
+    "locked": "Claude Code is busy with its login. Try again.",
+    "failed": "The switch failed, nothing was changed."
+  }
 }

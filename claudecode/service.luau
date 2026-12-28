@@ -8,18 +8,23 @@
 --   noctalia.state.set("usage", <table>)   -- the parsed usage object
 --   noctalia.state.set("status", {...})     -- loading / ready / error + availability
 --   noctalia.state.set("tools", <table>)    -- Codex + OpenCode, from get-tools-usage
+--   noctalia.state.set("switch", {...})     -- account switch: busy, error, profile
 --
 -- Drive a manual refresh from the shell:
 --   noctalia msg plugin tungsten/claudecode:service all refresh
 -- and a remote sync right away (otherwise every sync_interval minutes):
 --   noctalia msg plugin tungsten/claudecode:service all sync
+-- and to put Claude Code on the other account:
+--   noctalia msg plugin tungsten/claudecode:service all switch
 
+local shared = require("./shared.luau")
 local scriptPath = `{noctalia.pluginDir()}/get-claude-usage`
 local depsOk = noctalia.commandExists("jq") and noctalia.commandExists("curl")
 -- runAsync kills the process after 5 s unless told otherwise; a large Claude Code
 -- history takes longer than that to scan. 60 s is the host's maximum.
 local FETCH_TIMEOUT_MS = 60000
 local fetching = false
+local fetchAgain = false -- the account changed during a fetch: its result is already old
 local started = false
 
 -- Remote sync (claude-usage-sync): pulls other machines' transcripts over SSH into
@@ -45,7 +50,8 @@ local function intervalMs()
   return math.floor(mins * 60000)
 end
 
-local function fetch()
+local fetch
+fetch = function()
   if fetching then
     return
   end
@@ -59,6 +65,11 @@ local function fetch()
 
   local launched = noctalia.runAsync(`bash '{scriptPath}' --json`, function(result)
     fetching = false
+    if fetchAgain then
+      fetchAgain = false
+      fetch()
+      return
+    end
 
     if type(result) ~= "table" or result.success == false or result.exitCode ~= 0 then
       noctalia.log("claudecode: get-claude-usage failed")
@@ -122,6 +133,28 @@ local function configString(key): string
   return (string.gsub(v, "^%s+", ""):gsub("%s+$", ""))
 end
 
+-- Puts ~/.claude on the account of a profile (claude-account moves the login).
+local switching = false
+local function switchAccount(profile)
+  if switching or type(profile) ~= "string" or profile == "" then
+    return
+  end
+  local cmd = `bash {shq(noctalia.pluginDir() .. "/claude-account")} use {shq(profile)}`
+  switching = noctalia.runAsync(cmd, function(result)
+    switching = false
+    local ok = type(result) == "table" and result.exitCode == 0
+    local reason = not ok and string.match(type(result) == "table" and result.stderr or "", "(%a[%a_]*)%s*$") or nil
+    if not ok then
+      noctalia.log(`claudecode: claude-account use {profile} failed ({reason or "?"})`)
+    end
+    noctalia.state.set("switch", { busy = false, profile = profile, error = not ok and (reason or "failed") or nil })
+    if ok then
+      if fetching then fetchAgain = true else fetch() end
+    end
+  end, FETCH_TIMEOUT_MS) == true
+  noctalia.state.set("switch", { busy = switching, profile = profile, error = not switching and "failed" or nil })
+end
+
 -- Launches claude-usage-sync when hosts are configured (setting, or the legacy
 -- ~/.config/claude-usage-sync/hosts file). force skips the interval check.
 local function sync(force: boolean?)
@@ -176,11 +209,23 @@ noctalia.state.watch("refresh_nonce", function()
   fetchTools()
 end)
 
+noctalia.state.watch("switch_request", function(request)
+  if type(request) == "table" then
+    switchAccount(request.profile)
+  end
+end)
+
 function onIpc(event)
   if event == "refresh" then
     fetch()
     fetchTools()
   elseif event == "sync" then
     sync(true)
+  elseif event == "switch" then
+    local profiles = { configString("left_profile"), configString("right_profile") }
+    local _, target = shared.accountSwitch(noctalia.state.get("usage"), profiles[1], profiles[2])
+    if target then
+      switchAccount(profiles[target])
+    end
   end
 end

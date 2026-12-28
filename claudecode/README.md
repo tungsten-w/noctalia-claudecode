@@ -161,6 +161,11 @@ summed, so week and month totals and costs read about twice as high as they were
 
 - `get-claude-usage` — the data engine, a Bash script. The plugin runs it with `--json`;
   its default `KEY=value` output and the `tests/` suite are preserved unchanged.
+- `claude-account` — the **Switch** button of the Claude tab (also `noctalia msg plugin
+  tungsten/claudecode:service all switch`). It moves the login of the other column's profile
+  into `~/.claude`, without a new `/login`, and puts the previous one away; each login exists
+  once, since a copy would die at the first token renewal. Both profiles must be
+  `~/.ccs/instances/<name>` with their own login.
 - `get-tools-usage` — Codex and OpenCode, a Python script. With `--collect` it prints this
   machine's raw totals; `claude-usage-sync` runs that on each remote over SSH.
 - `service.luau` — headless service: runs both scripts on the configured interval and
@@ -213,7 +218,7 @@ noctalia msg plugins source add claudecode-dev path ~/dev/noctalia-claudecode
 noctalia msg plugins enable tungsten/claudecode
 ```
 
-Run the data-engine tests with `bash tests/test-get-claude-usage.sh` and
+Run the account-switch tests with `bash tests/test-claude-account.sh`, the data-engine tests with `bash tests/test-get-claude-usage.sh` and
 `python3 tests/test-get-tools-usage.py`. They mock `curl`,
 so they need no network and no credentials.
 

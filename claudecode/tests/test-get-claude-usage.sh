@@ -1463,5 +1463,21 @@ assert_eq "$(p47 default five_hour_util)" "13" "after a /login to another accoun
 
 # ============================================================
 echo ""
+echo "=== Test 48: a switch made by claude-account bills the rest to the new account ==="
+# ============================================================
+ENV48=$(setup_env "test48")
+P48="$ENV48/.claude/projects/test-project"
+echo '{"oauthAccount":{"accountUuid":"acct-a"}}' > "$ENV48/.claude.json"
+{ owner45 acct-a s1; make_jsonl_line "${TODAY}T09:00:00" "claude-opus-4-20250514" 1 0 0 0 s1 m1
+  make_jsonl_line "${TODAY}T11:00:00" "claude-opus-4-20250514" 10 0 0 0 s1 m2
+  make_jsonl_line "${TODAY}T13:00:00" "claude-opus-4-20250514" 100 0 0 0 s1 m3; } > "$P48/a.jsonl"
+# No session starts after either switch: only the file knows the accounts.
+printf '%sT10:00:00 switch acct-b acct-a\n%sT12:00:00 switch acct-a acct-b\n' "$TODAY" "$TODAY" > "$ENV48/.claude/account-switches"
+JSON48=$(HOME="$ENV48" PATH="$TMPDIR_ROOT:$PATH" bash "$SCRIPT" --json 2>/dev/null)
+by48() { echo "$JSON48" | jq -r --arg a "$1" '.profile_data[] | select(.name == "default") | .by_account[] | select(.account == $a) | .week_tokens'; }
+assert_eq "$(by48 acct-a) $(by48 acct-b)" "101 10" "each stretch goes to the account in use"
+
+# ============================================================
+echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ] || exit 1

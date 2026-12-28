@@ -57,6 +57,7 @@ local TAU = math.pi * 2
 local usage = noctalia.state.get("usage")
 local status = noctalia.state.get("status")
 local tools = noctalia.state.get("tools")
+local switch = noctalia.state.get("switch") -- account switch in progress or failed
 
 -- Tabs of the panel. The last one used is kept in the plugin's data dir. The desktop
 -- widget always shows Claude: the lock screen takes no clicks.
@@ -632,6 +633,7 @@ local function usageCard(pd, rate, opts)
   end
   if #blocks > 0 and not compact then table.insert(children, ui.separator({})) end
   table.insert(children, consumptionRow(todayTokens, pd, rate))
+  if opts.extra then table.insert(children, opts.extra) end
   if not compact then
     table.insert(children, miniChart(side, pd.daily, pd.daily_costs, rate, opts.scaleMax))
   end
@@ -740,6 +742,69 @@ local function codexCard(a, n, count, rate, compact, scaleMax)
   })
 end
 
+-- One colour per model, by rank over the year, so a model keeps it in every tab.
+local MODEL_COLORS = { ACCENT, "tertiary", "secondary", "#E69F00", "#56B4E9", "#CC79A7", "#009E73", "#D55E00", "#F0E442" }
+local OTHER_COLOR = "outline"
+
+local function modelColors(total)
+  local colors = {}
+  for n, m in shared.modelList(total.year_models) do colors[m.name] = MODEL_COLORS[n] or OTHER_COLOR end
+  return colors
+end
+
+local function percentText(share)
+  if share > 0 and share < 0.001 then return "<0.1%" end
+  if share < 1 and share >= 0.9995 then return ">99.9%" end
+  return string.format((share < 0.1 or (share > 0.99 and share < 1)) and "%.1f%%" or "%.0f%%", share * 100)
+end
+
+-- One bar cut into the models used this month (else this year), each as wide as its
+-- share; a tiny share keeps a visible sliver. Past MODEL_COLORS, one "other" segment.
+local function modelBar(total, width, legendRows)
+  local list, period = shared.modelList(total.month_models), "month"
+  if #list == 0 then list, period = shared.modelList(total.year_models), "year" end
+  local colors, parts, sum, other = modelColors(total), {}, 0, 0
+  for _, m in list do
+    if m.tokens > 0 then
+      sum += m.tokens
+      if colors[m.name] and colors[m.name] ~= OTHER_COLOR then
+        table.insert(parts, { name = m.name:match("([^/]+)$") or m.name, tokens = m.tokens, color = colors[m.name] })
+      else
+        other += m.tokens
+      end
+    end
+  end
+  if other > 0 then table.insert(parts, { name = noctalia.tr("other_models"), tokens = other, color = OTHER_COLOR }) end
+  if #parts == 0 then return nil end
+
+  local gap, sliver = 2, 5
+  local free = width - gap * (#parts - 1)
+  local used, widest = 0, parts[1]
+  for _, p in parts do
+    p.width = math.max(sliver, math.floor(p.tokens / sum * free))
+    used += p.width
+    if p.width > widest.width then widest = p end
+  end
+  widest.width += free - used
+
+  local boxes, names = {}, {}
+  for n, p in parts do
+    table.insert(boxes, ui.box({ key = `share-{n}`, width = p.width, height = 14, radius = math.min(4, p.width / 2), fill = p.color }))
+    if n <= legendRows then
+      table.insert(names, ui.row({ key = `share-name-{n}`, gap = 6, align = "center" }, {
+        ui.box({ width = 8, height = 8, radius = 4, fill = p.color }),
+        ui.label({ text = p.name, fontSize = 11, maxLines = 1, flexGrow = 1 }),
+        muted(`{formatTokens(p.tokens)} · {percentText(p.tokens / sum)}`, 11),
+      }))
+    end
+  end
+  return ui.column({ key = "model-bar", gap = 6, align = "stretch" }, {
+    ui.label({ text = noctalia.tr(period == "month" and "models_this_month" or "models_this_year"), fontSize = 12, fontWeight = "medium" }),
+    ui.row({ gap = gap, align = "center" }, boxes),
+    unpack(names),
+  })
+end
+
 local MODEL_ROWS = 8 -- models shown at once; past that the list scrolls
 
 -- Every model used, most used first, as horizontal bars; then this week's machines.
@@ -748,7 +813,7 @@ local function modelsCard(total, width, rate)
   local wide = rate ~= nil
   local list = shared.modelList(wide and total.year_models or total.month_models)
   local rows = { ui.label({ text = noctalia.tr(wide and "models_this_year" or "models_this_month"), fontSize = 12, fontWeight = "medium" }) }
-  local bars = {}
+  local bars, colors = {}, modelColors(total)
   for _, m in list do
     local value = formatTokens(m.tokens)
     if wide then
@@ -760,7 +825,7 @@ local function modelsCard(total, width, rate)
         ui.label({ text = m.name, fontSize = 11, maxLines = 1, flexGrow = 1 }),
         muted(value, 11),
       }),
-      ui.progress({ progress = m.tokens / math.max(1, list[1].tokens), fill = ACCENT, height = wide and 6 or 4 }),
+      ui.progress({ progress = m.tokens / math.max(1, list[1].tokens), fill = wide and colors[m.name] or ACCENT, height = wide and 6 or 4 }),
     }))
   end
   if #list > MODEL_ROWS then
@@ -826,12 +891,15 @@ end
 local function opencodeTab(rate)
   local t = toolData("opencode")
   if not t then return { toolMissing("opencode") } end
-  return {
+  local bar = modelBar(t.total, 2 * COLUMN_W + 12 - 28, 4)
+  local body = {
     usageCard(t.total, rate, { side = "opencode", title = "OpenCode", subtitle = noctalia.tr("opencode_note"),
       noLimits = true, hideNoLimits = true, width = 2 * COLUMN_W + 12 }),
     modelsCard(t.total, 2 * COLUMN_W + 12, rate),
     totalBanner(t.total, noctalia.tr("all_opencode"), rate),
   }
+  if bar then table.insert(body, 2, card({ bar }, { key = "model-share", width = 2 * COLUMN_W + 12 })) end
+  return body
 end
 
 -- ── All tab ─────────────────────────────────────────────────────────────────
@@ -850,7 +918,8 @@ local function allTab(left, right, rate)
     table.insert(cards, codexCard(a, n, #codex.accounts, rate, true))
   end
   if opencode then
-    table.insert(cards, usageCard(opencode.total, rate, { side = "opencode", title = "OpenCode", compact = true, noLimits = true }))
+    table.insert(cards, usageCard(opencode.total, rate, { side = "opencode", title = "OpenCode", compact = true, noLimits = true,
+      extra = modelBar(opencode.total, COLUMN_W - 28, 3) }))
   end
 
   -- One series per tool, stacked per day; their sum is the banner.
@@ -911,6 +980,29 @@ local function allTab(left, right, rate)
   return body
 end
 
+-- Which account Claude Code uses on this machine, and the button that changes it.
+local function switchCard(left, right)
+  local on, target = shared.accountSwitch(usage, left, right)
+  if not target or isDesktop then return nil end
+  local busy = type(switch) == "table" and switch.busy == true
+  local failed = type(switch) == "table" and not busy and switch.error
+  local rows = {
+    ui.row({ gap = 8, align = "center" }, {
+      ui.glyph({ name = "user", size = 16, color = ACCENT }),
+      ui.label({ text = on and noctalia.tr("switch.current", { name = accountTitle(on) }) or noctalia.tr("switch.unknown"),
+        fontSize = 12, fontWeight = "medium", flexGrow = 1, maxLines = 1 }),
+      ui.button({ key = "switch", glyph = busy and "loader-2" or "arrows-exchange", variant = "primary", controlSize = "sm",
+        text = noctalia.tr(busy and "switch.busy" or "switch.button", { name = accountTitle(target) }), enabled = not busy,
+        onClick = function() shared.requestSwitch(target == 1 and left or right) end }),
+    }),
+  }
+  if failed then
+    local key = failed == "login_needed" and "switch.login_needed" or failed == "busy" and "switch.locked" or "switch.failed"
+    table.insert(rows, ui.label({ text = noctalia.tr(key, { profile = switch.profile or "" }), fontSize = 11, color = "error", maxLines = 3 }))
+  end
+  return card(rows, { key = "switch-card", gap = 6, padding = 10 })
+end
+
 local function claudeTab(left, right, rate)
   local scaleMax = 0
   for _, name in { left, right } do
@@ -925,6 +1017,8 @@ local function claudeTab(left, right, rate)
       accountColumn("right", 2, right, rate, scaleMax),
     }),
   }
+  local switcher = switchCard(left, right)
+  if switcher then table.insert(body, 1, switcher) end
   local all = shared.projection(usage, "all")
   if all then table.insert(body, totalBanner(all, noctalia.tr("all_accounts"), rate)) end
   local strip = machinesStrip(left, right)
@@ -981,7 +1075,7 @@ renderNow = function()
 
   local left = noctalia.getConfig("left_profile") or "default"
   local right = noctalia.getConfig("right_profile") or "pro2"
-  local key = `{tab}|{tostring(tools)}|{tostring(usage)}|{tostring(status)}|{left}|{right}|{os.date("%H:%M")}|`
+  local key = `{tab}|{tostring(tools)}|{tostring(usage)}|{tostring(status)}|{tostring(switch)}|{left}|{right}|{os.date("%H:%M")}|`
     .. (hovered and `{hovered.side}{hovered.day}` or "")
   if key == cached.key and cached.root then
     local n = #cached.slots
@@ -1024,6 +1118,11 @@ end)
 
 noctalia.state.watch("status", function(value)
   status = value
+  render()
+end)
+
+noctalia.state.watch("switch", function(value)
+  switch = value
   render()
 end)
 

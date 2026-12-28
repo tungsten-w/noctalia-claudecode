@@ -34,6 +34,10 @@ Une fiole à 100 % déborde : le liquide passe le bord, coule le long de la paro
 
 <p align="center"><img src="screenshots/tab-opencode.png" alt="Onglet OpenCode : tous les modèles de l'année, une barre chacun" width="360"></p>
 
+Une jauge horizontale montre la part de chaque modèle OpenCode dans le mois (aussi dans l'onglet All) :
+
+<p align="center"><img src="screenshots/model-share.png" alt="Jauge horizontale : la part de chaque modèle du mois" width="360"></p>
+
 Le dernier onglet ouvert est retenu. Pour en ouvrir un précis depuis un raccourci :
 `noctalia msg panel-open tungsten/claudecode:popout codex`.
 
@@ -108,6 +112,17 @@ Si tu changes de compte dans Claude Code (`/login` quand la limite des 5 h est a
 (`pro1`, `pro2`) et mets ces noms dans « Colonne gauche / droite ». L'usage local de
 `~/.claude` s'ajoute alors automatiquement à la colonne du compte connecté.
 
+### Changer de compte sans se reconnecter
+
+<p align="center"><img src="screenshots/switch.png" alt="Bouton Switch de l'onglet Claude" width="360"></p>
+
+Quand les deux colonnes ont chacune leur instance, l'onglet Claude a un bouton **Switch**
+(ou `noctalia msg plugin tungsten/claudecode:service all switch`). Il déplace la connexion de
+l'autre compte dans `~/.claude` et range la précédente : chaque connexion n'existe qu'à un
+seul endroit, car une copie serait invalidée au premier renouvellement. Il est donc normal
+que `.credentials.json` quitte l'instance du compte en cours d'utilisation. Une connexion
+dure environ un mois ; ensuite, le panneau donne la commande pour la refaire.
+
 ### Codex : comptes et coût
 
 Le compte de `~/.codex` est pris tout seul, comme ceux des machines distantes. Un compte
@@ -144,13 +159,15 @@ les jetons et les conversations n'en sortent pas.
 Claude Code efface ses transcriptions après 30 jours. Pour que la colonne « Year »
 remonte plus loin, le plugin tient un registre par jour dans
 `~/.local/state/noctalia-claudecode/ledger-v1/`. Ne supprime pas ce dossier ; pour
-garder l'historique en changeant de PC, copie-le.
+garder l'historique en changeant de PC, copie-le. Ne supprime pas non plus le dossier
+`logins/` à côté : il garde la connexion du compte mis de côté par le bouton Switch.
 
 ## Développement
 
 ```sh
 noctalia msg plugins source add claudecode-dev path ~/dev/noctalia-claudecode
 bash claudecode/tests/test-get-claude-usage.sh
+bash claudecode/tests/test-claude-account.sh
 python3 claudecode/tests/test-get-tools-usage.py
 python3 tools/gen-catalog.py   # après chaque changement de version dans plugin.toml
 ```

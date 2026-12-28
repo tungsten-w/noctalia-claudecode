@@ -296,7 +296,10 @@ count_profile_tokens() {
     grep -aF '"display":"/login"' "$(dirname "$proj_dir")/history.jsonl" 2>/dev/null \
         | jq -r 'select(.display == "/login" and (.timestamp | type) == "number" and (.sessionId | type) == "string")
             | "\(.timestamp / 1000 | floor | todate | .[:19]) \(.sessionId)"' 2>/dev/null \
-        | sort > "$logins" || true
+        > "$logins" || true
+    # Switches made by claude-account name both accounts: "<UTC time> switch <new> <old>".
+    cat "$(dirname "$proj_dir")/account-switches" >> "$logins" 2>/dev/null || true
+    sort -o "$logins" "$logins" || true
 
     # Day dates for the calendar week (same logic as outer scope)
     local day_dates=""
@@ -314,7 +317,7 @@ count_profile_tokens() {
             split(day_dates, dates, ",")
             while ((getline line < logins) > 0) {
                 split(line, lp, " ")
-                if (lp[2] != "") { nl++; l_ts[nl] = lp[1]; l_sess[nl] = lp[2] }
+                if (lp[2] != "") { nl++; l_ts[nl] = lp[1]; l_sess[nl] = lp[2]; l_to[nl] = lp[3]; l_from[nl] = lp[4] }
             }
             has_pricing = 0
             if (pricing != "") {
@@ -408,6 +411,8 @@ count_profile_tokens() {
                     for (s in s_start)
                         if (s_start[s] > l_ts[i] && (i == nl || s_start[s] < l_ts[i + 1]) && (nxt == "" || s_start[s] < s_start[nxt])) nxt = s
                     acct = (nxt != "") ? s_own[nxt] : ((i == nl && own != "-") ? own : "")
+                    if (nxt == "" && i < nl && l_from[i + 1] != "-") acct = l_from[i + 1]
+                    if (l_to[i] != "") acct = l_to[i]
                     if (acct != "") add_event(l_ts[i], acct)
                 }
                 # First /login after each session started: before it the owner holds.
@@ -866,6 +871,8 @@ fi
 usage_cache_file() {
     if [ "$1" = "default" ]; then echo "$USAGE_CACHE"; else echo "${CLAUDE_DIR}/usage-cache-$1.json"; fi
 }
+LOGINS_LOCK="${XDG_STATE_HOME:-$HOME/.local/state}/noctalia-claudecode/logins.lock"
+mkdir -p "$(dirname "$LOGINS_LOCK")" 2>/dev/null && : 2>/dev/null >>"$LOGINS_LOCK" || LOGINS_LOCK=/dev/null
 TMPFILES=()      # token stats tmpfile per profile
 USAGE_TMPFILES=() # usage/subscription tmpfile per profile
 PIDS=()
@@ -882,7 +889,10 @@ for idx in "${!PROFILE_DIRS[@]}"; do
 
     (
         count_profile_tokens "${PROFILE_DIRS[$idx]}" "$tmpf" "${PROFILE_ACCTS[$idx]:-}"
-        fetch_profile_usage "${PROFILE_CREDS[$idx]}" "$prof_cache" "$usage_tmpf" "${PROFILE_ACCTS[$idx]:-}"
+        # It may renew the login: not while claude-account moves it to another file.
+        { flock -s -w 20 9 || true
+          fetch_profile_usage "${PROFILE_CREDS[$idx]}" "$prof_cache" "$usage_tmpf" "${PROFILE_ACCTS[$idx]:-}"
+        } 9>>"$LOGINS_LOCK"
     ) &
     PIDS+=("$!")
 done

@@ -504,12 +504,33 @@ function M.modelList(weekModels)
   return list
 end
 
+-- ── account switch ──────────────────────────────────────────────────────────
+
+-- Which column's account Claude Code (~/.claude) is signed in to (nil: neither), and the
+-- profile a switch would bring in (nil: nothing to switch to).
+function M.accountSwitch(usage, left, right)
+  local current = M.findProfile(usage, "default")
+  local acct = {}
+  for n, name in { left, right } do
+    local p = name ~= "default" and M.findProfile(usage, name)
+    acct[n] = p and type(p.account) == "string" and p.account ~= "" and p.account or nil
+  end
+  if not current or not acct[1] or not acct[2] or acct[1] == acct[2] then return nil, nil end
+  local on = current.account == acct[1] and 1 or current.account == acct[2] and 2 or nil
+  return on, on == 1 and 2 or 1
+end
+
 -- ── commands to the service ────────────────────────────────────────────────
 
 -- Ask the service for an out-of-band fetch (it watches refresh_nonce).
 function M.requestRefresh()
   local nonce = noctalia.state.get("refresh_nonce")
   noctalia.state.set("refresh_nonce", (tonumber(nonce) or 0) + 1)
+end
+
+-- Ask the service to put Claude Code on a profile's account (state "switch" answers).
+function M.requestSwitch(profile)
+  noctalia.state.set("switch_request", { profile = profile, at = os.clock() })
 end
 
 return M

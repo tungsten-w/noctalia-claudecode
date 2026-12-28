@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# claude-account use <profile> — make Claude Code (~/.claude) use the account of
+# ~/.ccs/instances/<profile>, without a new login.
+#
+# A login is MOVED, never copied: its refresh token changes at every renewal, so of two
+# copies one soon dies. The login that leaves ~/.claude goes back to the profile of its
+# account when that one has none, else to the reserve ($STORE/<account>.json).
+# Only claudeAiOauth and oauthAccount change: MCP logins, settings and history stay.
+# Prints the new account on success; on failure, a one-word reason on stderr:
+#   usage | busy | no_profile | login_needed | write_failed
+set -uo pipefail
+umask 077
+
+CLAUDE_DIR="$HOME/.claude"
+CREDS="$CLAUDE_DIR/.credentials.json"
+CJSON="$HOME/.claude.json"
+INSTANCES="$HOME/.ccs/instances"
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/noctalia-claudecode"
+STORE="$STATE/logins"
+HELD=()
+TMPS=()
+
+cleanup() {
+    [ ${#TMPS[@]} -eq 0 ] || rm -f "${TMPS[@]}"
+    [ ${#HELD[@]} -eq 0 ] || rmdir "${HELD[@]}" 2>/dev/null
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
+die() { echo "$1" >&2; exit 1; }
+
+[ "${1:-}" = "use" ] && [ -n "${2:-}" ] || die usage
+case "$2" in */*|.*) die usage ;; esac
+INST="$INSTANCES/$2"
+mkdir -p "$STORE" || die write_failed
+
+# get-claude-usage holds this lock (shared) while it may renew a login.
+exec 9>"$STATE/logins.lock"
+flock -w 45 9 || die busy
+# Claude Code's own locks (proper-lockfile: a directory named <path>.lock).
+for path in "$CLAUDE_DIR" "$CJSON"; do
+    n=0
+    until mkdir "$path.lock" 2>/dev/null; do
+        n=$((n + 1)); [ "$n" -lt 50 ] || die busy
+        sleep 0.2
+    done
+    HELD+=("$path.lock")
+done
+
+account_of() { jq -r '.oauthAccount.accountUuid // "" | gsub("[^A-Za-z0-9-]"; "")' "$1" 2>/dev/null; }
+# Usage: alive <file> <account> — holds a login of that account that can still be renewed.
+alive() {
+    [ -f "$1" ] && jq -e --arg a "$2" '.claudeAiOauth
+        | (.refreshToken // "") != "" and (.accountUuid // $a) == $a
+          and (.refreshTokenExpiresAt // 9e15) > now * 1000' "$1" >/dev/null 2>&1
+}
+# Usage: write <file> <jq args…> — replaces the file in one step.
+write() {
+    local dest="$1" tmp; shift
+    tmp=$(mktemp "$(dirname "$dest")/.claude-account.XXXXXX") || return 1
+    TMPS+=("$tmp")
+    jq "$@" >"$tmp" && [ -s "$tmp" ] && mv "$tmp" "$dest"
+}
+
+TARGET=$(account_of "$INST/.claude.json")
+[ -n "$TARGET" ] || die no_profile
+CURRENT=""
+if [ -f "$CREDS" ]; then
+    CURRENT=$(jq -r '.claudeAiOauth.accountUuid // "" | gsub("[^A-Za-z0-9-]"; "")' "$CREDS" 2>/dev/null)
+    [ -n "$CURRENT" ] || CURRENT=$(account_of "$CJSON")
+fi
+if [ "$CURRENT" = "$TARGET" ] && alive "$CREDS" "$TARGET"; then echo "$TARGET"; exit 0; fi
+
+SOURCE=""
+for f in "$STORE/$TARGET.json" "$INST/.credentials.json"; do
+    if alive "$f" "$TARGET"; then SOURCE="$f"; break; fi
+done
+[ -n "$SOURCE" ] || die login_needed
+
+# 1. Put the leaving login away. A crash from here on leaves a copy too many, never none.
+if [ -n "$CURRENT" ] && alive "$CREDS" "$CURRENT"; then
+    PARK="$STORE/$CURRENT.json"
+    for d in "$INSTANCES"/*/; do
+        [ -f "$d.account" ] && continue # synced from another machine
+        if [ "$(account_of "$d.claude.json")" = "$CURRENT" ] && ! alive "$d.credentials.json" "$CURRENT"; then
+            PARK="$d.credentials.json"; break
+        fi
+    done
+    write "$PARK" '{claudeAiOauth}' "$CREDS" || die write_failed
+fi
+
+# 2. Bring the other one in.
+[ -f "$CJSON" ] || echo '{}' >"$CJSON"
+OLD_JSON=$(jq -c '.oauthAccount' "$CJSON") || die write_failed
+write "$CJSON" --slurpfile i "$INST/.claude.json" '.oauthAccount = $i[0].oauthAccount' "$CJSON" || die write_failed
+if ! write "$CREDS" -s '.[0] + {claudeAiOauth: .[1].claudeAiOauth}' \
+        <(cat "$CREDS" 2>/dev/null || echo '{}') "$SOURCE"; then
+    write "$CJSON" --argjson o "$OLD_JSON" '.oauthAccount = $o' "$CJSON"
+    die write_failed
+fi
+rm -f "$SOURCE"
+
+# 3. For get-claude-usage: from now on, usage is billed to the new account.
+echo "$(date -u +%Y-%m-%dT%H:%M:%S) switch $TARGET ${CURRENT:--}" >>"$CLAUDE_DIR/account-switches"
+echo "$TARGET"
