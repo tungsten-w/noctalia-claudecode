@@ -568,7 +568,9 @@ local function accountColumn(side, index, profileName, rate, scaleMax)
     }),
     ui.row({ gap = 6, align = "end", justify = "center" }, blocks),
   }
-  if sessionPace then
+  if pd.login_expired then
+    table.insert(children, ui.label({ text = shared.loginExpiredText(profileName), fontSize = 11, color = "error", maxLines = 4 }))
+  elseif sessionPace then
     table.insert(children, ui.label({ text = sessionPace, fontSize = 11, color = "on_surface_variant" }))
   end
   table.insert(children, ui.separator({}))

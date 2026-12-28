@@ -27,6 +27,7 @@
   "refreshing": "Refreshing…",
   "resets_in": "Resets in",
   "resetting": "Resetting…",
+  "login_expired": "Login expired. In a terminal: {command}",
   "stale_limit": "reset · no fresh data",
   "week_limit_reached": "week used up",
   "sessions": "sessions",

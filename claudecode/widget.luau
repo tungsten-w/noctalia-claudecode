@@ -53,6 +53,7 @@ local function profileUsage(u, name)
   v.five_hour_util, v.seven_day_util = p.five_hour_util, p.seven_day_util
   v.five_hour_reset, v.seven_day_reset = p.five_hour_reset, p.seven_day_reset
   v.limits, v.five_hour_window = p.limits, p.five_hour_window
+  v.login_expired = p.login_expired
   v.week_tokens, v.today_cost, v.week_cost, v.daily = p.week_tokens, p.today_cost, p.week_cost, p.daily
   return v
 end
@@ -87,6 +88,15 @@ local function render()
     barWidget.setGlyphColor("on_surface_variant")
     barWidget.setText("")
     barWidget.setTooltip(noctalia.tr("profile_missing", { name = cfg.profile }))
+    return
+  end
+
+  -- An empty ring would read as "nothing used": say the login is gone instead.
+  if usage.login_expired then
+    barWidget.setGlyph("user-off")
+    barWidget.setGlyphColor("error")
+    barWidget.setText("")
+    barWidget.setTooltip(shared.loginExpiredText(cfg.profile))
     return
   end
 

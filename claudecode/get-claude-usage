@@ -101,7 +101,7 @@ refresh_pricing() {
     }' 2>/dev/null) || return 1
     # Fetch USD→EUR exchange rate from ECB via Frankfurter
     local eur_rate
-    eur_rate=$(curl -s --max-time 5 "https://api.frankfurter.app/latest?from=USD&to=EUR" 2>/dev/null \
+    eur_rate=$(curl -sL --max-time 5 "https://api.frankfurter.dev/v1/latest?from=USD&to=EUR" 2>/dev/null \
         | jq -r '.rates.EUR // empty' 2>/dev/null) || eur_rate=""
     if [ -n "$eur_rate" ] && [[ "$eur_rate" =~ ^[0-9]+\.?[0-9]*$ ]]; then
         result=$(echo "$result" | jq -c '. + {usd_eur_rate: '"$eur_rate"'}' 2>/dev/null)
@@ -541,6 +541,18 @@ token_fingerprint() {
     printf '%s' "$1" | sha256sum 2>/dev/null | cut -c1-16
 }
 
+# Usage: login_expired <credentials_file> <refresh_state_file>
+# True once the token endpoint answered invalid_grant for the stored refresh token.
+# A login lasts about a month (refreshTokenExpiresAt), however often it is refreshed, so
+# only a new login (a new refresh token) helps from there.
+login_expired() {
+    local rt
+    [ -f "$1" ] && [ -f "$2" ] || return 1
+    [ "$(jq -r '.error // ""' "$2" 2>/dev/null)" = "invalid_grant" ] || return 1
+    rt=$(jq -r '.claudeAiOauth.refreshToken // ""' "$1" 2>/dev/null || echo "")
+    [ "$(jq -r '.fingerprint // ""' "$2" 2>/dev/null)" = "$(token_fingerprint "$rt")" ]
+}
+
 # Usage: access_token <credentials_file> <refresh_state_file> [force]
 # Prints a usable access token, refreshing and persisting it when the stored
 # one has expired, or when the caller passes force because the usage endpoint
@@ -644,7 +656,8 @@ access_token() {
         # access token expires.
         if [ -n "$resp" ]; then
             jq -n --arg fp "$fp" --argjson at "$now" \
-                '{fingerprint: $fp, failed_at: $at}' > "$state_file" 2>/dev/null || true
+                --arg err "$(echo "$resp" | jq -r '.error | strings' 2>/dev/null || true)" \
+                '{fingerprint: $fp, failed_at: $at, error: $err}' > "$state_file" 2>/dev/null || true
         fi
         printf '%s' "$token"
         return
@@ -709,7 +722,7 @@ usage_request() {
 }
 
 # --- Per-profile credentials + API usage fetcher ---
-# Usage: fetch_profile_usage <credentials_file> <cache_file> <out_tmpfile>
+# Usage: fetch_profile_usage <credentials_file> <cache_file> <out_tmpfile> [account]
 # Writes SUBSCRIPTION_TYPE, RATE_LIMIT_TIER, FIVE_HOUR_UTIL, FIVE_HOUR_RESET,
 #        SEVEN_DAY_UTIL, SEVEN_DAY_RESET, EXTRA_USAGE_ENABLED, LIMITS,
 #        FIVE_HOUR_WINDOW to out_tmpfile
@@ -736,10 +749,17 @@ fetch_profile_usage() {
     sub_type=$(jq -r '.claudeAiOauth.subscriptionType // "unknown"' "$creds_file" 2>/dev/null || echo "unknown")
     tier=$(jq -r '.claudeAiOauth.rateLimitTier // "unknown"' "$creds_file" 2>/dev/null || echo "unknown")
 
+    # The cache belongs to an account, not to the profile: after a /login to another
+    # one, the previous account's numbers must not show under the new name.
+    local acct cached="{}"
+    acct=$(jq -r '.claudeAiOauth.accountUuid // ""' "$creds_file" 2>/dev/null || echo "")
+    [ -n "$acct" ] || acct="${4:-}"
+
     # Check cache freshness
     local api_resp="{}"
     local use_cache=false
-    if [ -f "$cache_file" ]; then
+    if [ -f "$cache_file" ] && [ "$(jq -r '.account // ""' "$cache_file" 2>/dev/null)" = "$acct" ]; then
+        cached=$(jq -c '.data // {}' "$cache_file" 2>/dev/null || echo '{}')
         local cache_ts now_ts age
         cache_ts=$(jq -r '.cached_at // 0' "$cache_file" 2>/dev/null || echo 0)
         now_ts=$(date +%s)
@@ -747,11 +767,12 @@ fetch_profile_usage() {
         [ "$age" -lt "$USAGE_CACHE_TTL" ] && use_cache=true
     fi
 
-    if [ "$use_cache" = true ]; then
-        api_resp=$(jq -r '.data // {}' "$cache_file" 2>/dev/null || echo '{}')
+    local state_file="${cache_file%.json}-refresh.json"
+    # A dead login has nothing to ask the API with: skip straight to the cache.
+    if [ "$use_cache" = true ] || login_expired "$creds_file" "$state_file"; then
+        api_resp="$cached"
     else
-        local token state_file retry_token
-        state_file="${cache_file%.json}-refresh.json"
+        local token retry_token
         token=$(access_token "$creds_file" "$state_file")
         if [ -n "$token" ]; then
             api_resp=$(usage_request "$token")
@@ -768,9 +789,10 @@ fetch_profile_usage() {
             fi
 
             if is_usage_response "$api_resp"; then
-                jq -n --argjson data "$api_resp" '{cached_at: (now | floor), data: $data}' > "$cache_file" 2>/dev/null || true
-            elif [ -f "$cache_file" ]; then
-                api_resp=$(jq -r '.data // {}' "$cache_file" 2>/dev/null || echo '{}')
+                jq -n --argjson data "$api_resp" --arg acct "$acct" \
+                    '{cached_at: (now | floor), account: $acct, data: $data}' > "$cache_file" 2>/dev/null || true
+            else
+                api_resp="$cached"
             fi
         fi
     fi
@@ -841,6 +863,9 @@ if [ -d "$CCS_INSTANCES_DIR" ]; then
 fi
 
 # --- Run token counting + usage fetch in parallel for each profile ---
+usage_cache_file() {
+    if [ "$1" = "default" ]; then echo "$USAGE_CACHE"; else echo "${CLAUDE_DIR}/usage-cache-$1.json"; fi
+}
 TMPFILES=()      # token stats tmpfile per profile
 USAGE_TMPFILES=() # usage/subscription tmpfile per profile
 PIDS=()
@@ -853,21 +878,43 @@ for idx in "${!PROFILE_DIRS[@]}"; do
 
     # Per-profile usage cache: default uses the shared cache, CCS instances get their own
     pname="${PROFILE_NAMES[$idx]}"
-    if [ "$pname" = "default" ]; then
-        prof_cache="$USAGE_CACHE"
-    else
-        prof_cache="${CLAUDE_DIR}/usage-cache-${pname}.json"
-    fi
+    prof_cache=$(usage_cache_file "$pname")
 
     (
         count_profile_tokens "${PROFILE_DIRS[$idx]}" "$tmpf" "${PROFILE_ACCTS[$idx]:-}"
-        fetch_profile_usage "${PROFILE_CREDS[$idx]}" "$prof_cache" "$usage_tmpf"
+        fetch_profile_usage "${PROFILE_CREDS[$idx]}" "$prof_cache" "$usage_tmpf" "${PROFILE_ACCTS[$idx]:-}"
     ) &
     PIDS+=("$!")
 done
 
 for pid in "${PIDS[@]}"; do
     wait "$pid" || true
+done
+
+# --- Dead logins: borrow the limits from another profile on the same account ---
+# The limits belong to the account, so any live login on it reports the same ones.
+# With none, the profile is flagged and the UI asks for a new login.
+PROFILE_EXPIRED=()
+for idx in "${!PROFILE_DIRS[@]}"; do
+    PROFILE_EXPIRED+=("false")
+    cache=$(usage_cache_file "${PROFILE_NAMES[$idx]}")
+    # No credentials at all is a logout, except on a machine synced from elsewhere
+    # (.account, written by claude-usage-sync), which never has any.
+    if login_expired "${PROFILE_CREDS[$idx]}" "${cache%.json}-refresh.json" ||
+       { [ ! -f "${PROFILE_CREDS[$idx]}" ] && [ ! -f "$(dirname "${PROFILE_CREDS[$idx]}")/.account" ]; }; then
+        PROFILE_EXPIRED[idx]="true"
+    fi
+done
+for idx in "${!PROFILE_DIRS[@]}"; do
+    [ "${PROFILE_EXPIRED[$idx]}" = "true" ] && [ -n "${PROFILE_ACCTS[$idx]}" ] || continue
+    for other in "${!PROFILE_DIRS[@]}"; do
+        if [ "${PROFILE_ACCTS[$other]}" = "${PROFILE_ACCTS[$idx]}" ] &&
+           [ "${PROFILE_EXPIRED[$other]}" = "false" ] && [ -f "${PROFILE_CREDS[$other]}" ]; then
+            cp "${USAGE_TMPFILES[$other]}" "${USAGE_TMPFILES[$idx]}"
+            PROFILE_EXPIRED[idx]="borrowed"
+            break
+        fi
+    done
 done
 
 # --- Read per-profile results and build aggregate + per-profile output vars ---
@@ -1023,6 +1070,7 @@ for idx in "${!TMPFILES[@]}"; do
             --arg fu "$p_5u" --arg su "$p_7u" --arg fr "$p_5r" --arg sr "$p_7r" \
             --arg extra "$p_extra" --arg daily "$p_daily" --arg dcosts "$p_dc" --arg models "$p_models" \
             --argjson limits "$p_limits" --arg fw "$p_5w" --arg acct "${PROFILE_ACCTS[$idx]:-}" \
+            --arg expired "${PROFILE_EXPIRED[$idx]}" \
             '{
                 name: $name, account: $acct, subscription: $sub, tier: $tier,
                 week_tokens: ($wt|tonumber? // 0), month_tokens: ($mt|tonumber? // 0),
@@ -1032,6 +1080,7 @@ for idx in "${!TMPFILES[@]}"; do
                 five_hour_util: ($fu|tonumber? // 0), seven_day_util: ($su|tonumber? // 0),
                 five_hour_reset: $fr, seven_day_reset: $sr, extra_usage: ($extra == "true"),
                 limits: $limits, five_hour_window: ($fw != "false"),
+                login_expired: ($expired == "true"),
                 daily: ($daily|split(",")|map(tonumber? // 0)),
                 daily_costs: ($dcosts|split(",")|map(tonumber? // 0)),
                 week_models: ([$models|split(",")[]|select(length>0)|split("=")|{(.[0]):(.[1]|tonumber? // 0)}]|add // {}),

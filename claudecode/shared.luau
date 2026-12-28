@@ -292,13 +292,14 @@ function M.windows(proj)
   -- A window whose reset time is already past comes from stale data (the fetch
   -- failed since): it has rolled over, so its old percent no longer applies. A
   -- weekly window resets at the same hour each week, so the next reset is known;
-  -- a session window only starts again with the next message.
+  -- a session window only starts again with the next message. With a dead login the
+  -- numbers are frozen at whatever they were, so none of them count either.
   local now = os.time()
   for _, row in rows do
     local epoch = M.resetEpoch(row.resetIso)
-    if epoch and epoch <= now then
+    if proj.login_expired or (epoch and epoch <= now) then
       row.stale, row.percent, row.severity = true, 0, nil
-      if row.kind == "session" then
+      if row.kind == "session" or not epoch then
         row.resetIso = nil
       else
         while epoch <= now do epoch += M.SEVEN_DAY_SECS end
@@ -376,6 +377,7 @@ function M.projection(usage, selected)
     five_hour_util = p.five_hour_util, seven_day_util = p.seven_day_util,
     five_hour_reset = p.five_hour_reset, seven_day_reset = p.seven_day_reset,
     limits = p.limits, five_hour_window = p.five_hour_window,
+    login_expired = p.login_expired == true,
     week_tokens = p.week_tokens, month_tokens = p.month_tokens,
     week_messages = p.week_messages, week_sessions = p.week_sessions,
     today_cost = p.today_cost, week_cost = p.week_cost, month_cost = p.month_cost,
@@ -383,6 +385,12 @@ function M.projection(usage, selected)
     daily = p.daily, daily_costs = p.daily_costs, week_models = p.week_models,
     is_all = false,
   }
+end
+
+-- What to tell the user when a profile's login is dead: the command that renews it.
+function M.loginExpiredText(name)
+  local prefix = name == "default" and "" or `CLAUDE_CONFIG_DIR=~/.ccs/instances/{name} `
+  return noctalia.tr("login_expired", { command = `{prefix}claude auth login` })
 end
 
 -- Profiles synced from other machines that share `name`'s Anthropic account, i.e.

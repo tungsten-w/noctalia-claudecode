@@ -1420,5 +1420,48 @@ assert_eq "$(grep -c "^$OLD46 7 " "$L46")" "1" "an old ledger day is kept"
 
 # ============================================================
 echo ""
+echo "=== Test 47: a login the server calls dead borrows its account's limits, or is flagged ==="
+# ============================================================
+ENV47=$(setup_env "test47")
+MOCK47="$TMPDIR_ROOT/mock47"; mkdir -p "$MOCK47"
+cat > "$MOCK47/curl" << 'CURL47EOF'
+#!/usr/bin/env bash
+case "$*" in
+    *oauth/token*) echo x >> "$HOME/token-calls"
+        echo '{"error_code": null, "error": "invalid_grant", "error_description": "Refresh token expired"}' ;;
+    *"Bearer live"*) echo '{"five_hour":{"utilization":42,"resets_at":"2099-01-01T00:00:00Z"},"seven_day":{"utilization":7,"resets_at":"2099-01-01T00:00:00Z"}}' ;;
+    *) echo '{"error":{"type":"authentication_error"}}' ;;
+esac
+CURL47EOF
+chmod +x "$MOCK47/curl"
+creds47() { printf '{"claudeAiOauth":{"accessToken":"%s","refreshToken":"%s","expiresAt":%s,"subscriptionType":"pro"}}\n' "$1" "$2" "$3"; }
+creds47 live r0 4102444800000 > "$ENV47/.claude/.credentials.json"
+echo '{"oauthAccount":{"accountUuid":"acct-a"}}' > "$ENV47/.claude.json"
+for p in "same acct-a" "alone acct-b"; do
+    set -- $p; I47="$ENV47/.ccs/instances/$1"; mkdir -p "$I47/projects"
+    creds47 dead "r-$1" 1000 > "$I47/.credentials.json"
+    echo "{\"oauthAccount\":{\"accountUuid\":\"$2\"}}" > "$I47/.claude.json"
+done
+run47() { JSON47=$(HOME="$ENV47" PATH="$MOCK47:$PATH" bash "$SCRIPT" --json 2>/dev/null); }
+p47() { echo "$JSON47" | jq -r --arg n "$1" --arg f "$2" '.profile_data[] | select(.name == $n) | .[$f]'; }
+run47
+assert_eq "$(p47 same five_hour_util) $(p47 same login_expired)" "42 false" "same account: limits come from the live login"
+assert_eq "$(p47 alone five_hour_util) $(p47 alone login_expired)" "0 true" "no live login on the account: flagged"
+assert_eq "$(p47 default login_expired)" "false" "the live login is not flagged"
+CALLS47=$(wc -l < "$ENV47/token-calls"); run47
+assert_eq "$(wc -l < "$ENV47/token-calls")" "$CALLS47" "a dead refresh token is not sent again"
+creds47 live r-new 4102444800000 > "$ENV47/.ccs/instances/alone/.credentials.json"; run47
+assert_eq "$(p47 alone five_hour_util) $(p47 alone login_expired)" "42 false" "a new login clears the flag"
+rm "$ENV47/.ccs/instances/alone/.credentials.json"; run47
+assert_eq "$(p47 alone login_expired)" "true" "a logged-out profile is flagged"
+echo acct-b > "$ENV47/.ccs/instances/alone/.account"; run47
+assert_eq "$(p47 alone login_expired)" "false" "a synced machine has no login to miss"
+sed -i 's/Bearer live/Bearer other/; s/"utilization":42/"utilization":13/' "$MOCK47/curl"
+creds47 other r-b 4102444800000 > "$ENV47/.claude/.credentials.json"
+echo '{"oauthAccount":{"accountUuid":"acct-c"}}' > "$ENV47/.claude.json"; run47
+assert_eq "$(p47 default five_hour_util)" "13" "after a /login to another account, the old account's cache is not used"
+
+# ============================================================
+echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ] || exit 1
