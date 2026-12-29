@@ -30,7 +30,8 @@ Une fiole à 100 % déborde : le liquide passe le bord, coule le long de la paro
 | **All** | Une petite carte par compte, tous outils confondus, la semaine empilée par outil et le total général. |
 | **Claude** | Les deux comptes côte à côte, leur total et les autres machines. |
 | **Codex** | Une carte par compte ChatGPT (limites 5 h et semaine), les modèles du mois, le total. |
-| **OpenCode** | Tokens et coût (pas de limite : OpenCode n'en communique pas), tous les modèles utilisés dans l'année avec une jauge chacun, le total. |
+| **OpenCode** | Tokens et coût, limite des modèles gratuits (en rouge avec l'heure du reset quand elle est atteinte ; OpenCode ne donne pas de pourcentage avant), tous les modèles utilisés dans l'année avec une jauge chacun, le total. |
+| **Antigravity** | Limite de la semaine (`agy usage`), tokens de toutes les machines, coût au prix de l'API, modèles du mois. |
 
 <p align="center"><img src="screenshots/tab-opencode.png" alt="Onglet OpenCode : tous les modèles de l'année, une barre chacun" width="360"></p>
 
@@ -46,7 +47,7 @@ Le dernier onglet ouvert est retenu. Pour en ouvrir un précis depuis un raccour
 <p align="center"><img src="screenshots/bar-tools.png" alt="Pastilles : deux comptes Claude, Codex, OpenCode" width="208"></p>
 
 Chaque pastille a un réglage « Profile » : un compte Claude (`default`, `pro1`…), `codex`
-(`codex:2` pour le deuxième compte) ou `opencode`. OpenCode n'a pas de limite : son anneau
+(`codex:2` pour le deuxième compte), `opencode`, `antigravity` ou `local`. OpenCode n'a pas de limite : son anneau
 compare les tokens du jour au jour le plus chargé de l'année. Pour qu'une pastille ouvre
 son onglet, dans `settings.toml` :
 
@@ -67,7 +68,7 @@ left = "panel-toggle tungsten/claudecode:popout codex"
 ## Installation
 
 Dépendances : `jq`, `curl`, Claude Code connecté (`claude`, puis `/login`).
-Pour les onglets Codex et OpenCode : `python3`, et l'outil lui-même, ici ou sur une des
+Pour les onglets Codex, OpenCode et Antigravity : `python3`, et l'outil lui-même, ici ou sur une des
 machines distantes. Sur Arch / CachyOS :
 
 ```sh
@@ -145,7 +146,7 @@ La synchro (`claudecode/claude-usage-sync`) copie en SSH les transcriptions des
 machine au profil local connecté au même compte Anthropic. Il faut une connexion
 par clé sans mot de passe (`ssh-copy-id user@hote`).
 
-Pour Codex et OpenCode, rien n'est copié : `get-tools-usage` s'exécute sur la machine
+Pour Codex, OpenCode et Antigravity, rien n'est copié : `get-tools-usage` s'exécute sur la machine
 (il lui faut `python3`) et ne renvoie que des totaux par quart d'heure et les limites ;
 les jetons et les conversations n'en sortent pas.
 

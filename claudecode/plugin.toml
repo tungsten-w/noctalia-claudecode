@@ -14,7 +14,7 @@
 
 id = "tungsten/claudecode"
 name = "AI Usage: Claude, Codex, OpenCode"
-version = "2.2.0"
+version = "2.3.0"
 # Oldest API level this plugin actually needs. The gate is the surface_container and
 # outline_variant role names (API 43) that ring.luau resolves through noctalia.getColor (31).
 # The rest of the surface sits lower: runAsync, require of a relative module (22),
@@ -23,7 +23,7 @@ plugin_api = 43
 author = "tungsten (based on Nicolas Bellamy's DMS plugin and the jrohland port)"
 license = "MIT"
 icon = "robot"
-description = "Usage of Claude Code, Codex and OpenCode in one panel: rate limits, tokens, cost and daily activity, for several accounts and machines."
+description = "Usage of Claude Code, Codex, OpenCode and Antigravity in one panel: rate limits, tokens, cost and daily activity, for several accounts and machines."
 tags = ["ai", "development", "indicator", "system", "bar", "desktop", "panel", "service"]
 
 # Every external command the plugin shells out to. jq and curl are the two the service
@@ -133,6 +133,14 @@ description_key = "settings.sync_interval.description"
 default = 15
 min = 5
 max = 120
+
+# clawd-office's Usage page (optional): where to send the totals, as user@host.
+[[setting]]
+key = "office_host"
+type = "string"
+label_key = "settings.office_host.label"
+description_key = "settings.office_host.description"
+default = ""
 
 # Headless background service: owns the fetch loop, publishes "usage" + "status".
 [[service]]
@@ -248,14 +256,14 @@ id = "popout"
 entry = "panel.luau"
 width = 600
 height = "content"
-max_height = 960
+max_height = 1000
 placement = "attached"
 position = "auto"
 open_near_click = true
 dismiss_on_outside_click = true
 
 # Desktop / lock screen tile: the click panel itself (panel.luau detects the host),
-# two accounts with animated gauges, drawn on its own background.
+# its All tab (every tool), drawn on its own background.
 [[desktop_widget]]
 id = "panel"
 entry = "panel.luau"

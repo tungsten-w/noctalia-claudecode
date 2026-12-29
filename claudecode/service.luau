@@ -7,7 +7,7 @@
 --
 --   noctalia.state.set("usage", <table>)   -- the parsed usage object
 --   noctalia.state.set("status", {...})     -- loading / ready / error + availability
---   noctalia.state.set("tools", <table>)    -- Codex + OpenCode, from get-tools-usage
+--   noctalia.state.set("tools", <table>)    -- Codex, OpenCode, Antigravity, from get-tools-usage
 --   noctalia.state.set("switch", {...})     -- account switch: busy, error, profile
 --
 -- Drive a manual refresh from the shell:
@@ -50,6 +50,45 @@ local function intervalMs()
   return math.floor(mins * 60000)
 end
 
+local function shq(s: string): string
+  return "'" .. string.gsub(s, "'", "'\\''") .. "'"
+end
+
+local function configString(key): string
+  local v = noctalia.getConfig(key)
+  if type(v) ~= "string" then
+    return ""
+  end
+  return (string.gsub(v, "^%s+", ""):gsub("%s+$", ""))
+end
+
+-- Sends the totals to clawd-office's Usage page (office-export, over SSH). The file is
+-- replaced in one move, and only by complete JSON.
+local pushing = false
+local function pushOffice()
+  local host = configString("office_host")
+  if pushing or host == "" then
+    return
+  end
+  local accounts = {}
+  for _, side in { "left", "right" } do
+    local profile, label = configString(side .. "_profile"), configString(side .. "_label")
+    if profile ~= "" then
+      table.insert(accounts, `{profile}={label ~= "" and label or profile}`)
+    end
+  end
+  local key = configString("ssh_key")
+  local cmd = `python3 {shq(noctalia.pluginDir() .. "/office-export")} --accounts {shq(table.concat(accounts, ","))} --hosts {shq(configString("remote_hosts"))}`
+    .. ` | ssh -o BatchMode=yes -o ConnectTimeout=6 {key ~= "" and "-i " .. shq((string.gsub(key, "^~", home))) or ""} {shq(host)}`
+    .. ` 'f=$HOME/.config/clawd-office/usage.json; cat >"$f.tmp" && tail -c1 "$f.tmp" | grep -q "}" && mv "$f.tmp" "$f"'`
+  pushing = noctalia.runAsync(cmd, function(result)
+    pushing = false
+    if type(result) ~= "table" or result.exitCode ~= 0 then
+      noctalia.log("claudecode: could not send the usage to clawd-office")
+    end
+  end, FETCH_TIMEOUT_MS) == true
+end
+
 local fetch
 fetch = function()
   if fetching then
@@ -86,6 +125,7 @@ fetch = function()
 
     noctalia.state.set("usage", data)
     publishStatus("ready")
+    pushOffice()
   end, FETCH_TIMEOUT_MS)
 
   if not launched then
@@ -94,8 +134,8 @@ fetch = function()
   end
 end
 
--- Codex and OpenCode usage (state "tools"), for the panel's other tabs. Its own script and
--- its own state: with neither tool, or no python3, the Claude side is unaffected.
+-- Codex, OpenCode and Antigravity usage (state "tools"), for the panel's other tabs. Its own script and
+-- its own state: with none of them, or no python3, the Claude side is unaffected.
 local toolsPath = `{noctalia.pluginDir()}/get-tools-usage`
 local fetchingTools = false
 
@@ -119,18 +159,6 @@ local function fetchTools()
       end
     end
   end, FETCH_TIMEOUT_MS) == true
-end
-
-local function shq(s: string): string
-  return "'" .. string.gsub(s, "'", "'\\''") .. "'"
-end
-
-local function configString(key): string
-  local v = noctalia.getConfig(key)
-  if type(v) ~= "string" then
-    return ""
-  end
-  return (string.gsub(v, "^%s+", ""):gsub("%s+$", ""))
 end
 
 -- Puts ~/.claude on the account of a profile (claude-account moves the login).

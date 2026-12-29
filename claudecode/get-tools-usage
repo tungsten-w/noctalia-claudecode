@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Codex and OpenCode usage for the panel's tabs, as one JSON object on stdout.
+"""Codex, OpenCode and Antigravity usage for the panel's tabs, as one JSON object on stdout.
 
   get-tools-usage            this machine plus the synced ones, priced, summed per tool
   get-tools-usage --collect  this machine only, raw: what claude-usage-sync runs on each
@@ -11,7 +11,12 @@ Codex: tokens come from the session files of every Codex home (~/.codex, $CODEX_
 the CLI's own /status uses, asked with each home's access token. Tokens are only read,
 never refreshed: a Codex refresh token is single use, so refreshing here would log the
 CLI out. Without an answer, the last limits written in the sessions are used.
-OpenCode: tokens and cost come from its SQLite database. It has no account limits.
+Local: models served by this machine itself (llama.cpp, Ollama…) and used through OpenCode, told
+apart by their provider id; they are taken out of OpenCode's numbers, so nothing counts twice.
+OpenCode: tokens and cost come from its SQLite database. Its free models have a limit it never
+reports ahead of time: only a refused request says so, with the wait until the reset.
+Antigravity: tokens come from the conversation databases of its CLI, limits from `agy usage`,
+which signs in by itself: its login is never read here.
 
 The idea of splitting usage per provider and per account comes from frostalia's
 ModelUsage panel (https://github.com/luniiya/frostalia); the code here is written anew.
@@ -23,7 +28,9 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sqlite3
+import subprocess
 import sys
 import time
 import urllib.error
@@ -38,6 +45,8 @@ PRICES_URL = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_price
 # Rows are bucketed by quarter hour, the finest step any time zone is offset by, so the
 # machine that draws the panel decides where a day starts, not each server.
 SLOT = 900
+# Provider ids, as named in opencode.json, of models that run on the machine itself.
+LOCAL_PROVIDERS = {"local", "ollama", "lmstudio", "llama.cpp", "llamacpp", "vllm"}
 
 
 def read_json(path, default=None):
@@ -251,8 +260,41 @@ OPENCODE_FIELDS = ", ".join(f"json_extract(data,'$.{k}')" for k in (
     "tokens.input", "tokens.output", "tokens.reasoning", "tokens.cache.read", "tokens.cache.write", "cost"))
 
 
+# Free-model requests, newest first: the refused ones carry the wait, one that went through
+# after a refusal (tokens, no error) means the limit is lifted.
+OPENCODE_FREE_SQL = """
+SELECT time_created, json_extract(data,'$.error.type'), json_extract(data,'$.error.retryAfterMs')
+FROM session_message
+WHERE type='assistant' AND time_created >= ? AND json_extract(data,'$.model.providerID')='opencode'
+  AND (json_extract(data,'$.error.type')='provider.free-limit'
+       OR (json_extract(data,'$.error') IS NULL AND json_extract(data,'$.tokens.output') > 0
+           AND coalesce(json_extract(data,'$.cost'), 0) = 0))
+ORDER BY time_created DESC"""
+
+
+def iso(seconds):
+    return dt.datetime.fromtimestamp(seconds, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def free_limit(db, since):
+    """The last refusal of the free models: {hit_at, resets_at, lifted}, or None."""
+    lifted = False
+    for ms, error, wait in db.execute(OPENCODE_FREE_SQL, (int(since * 1000),)):
+        if error and num(wait) > 0:
+            return {"hit_at": iso(ms / 1000), "resets_at": iso((ms + wait) / 1000), "lifted": lifted}
+        lifted = lifted or not error
+    return None
+
+
+def last_limit(limits):
+    """The one to show: a limit still on (the latest reset), else the most recent."""
+    limits = [l for l in limits if isinstance(l, dict) and l.get("hit_at") and l.get("resets_at")]
+    now = iso(dt.datetime.now().timestamp())
+    return max(limits, key=lambda l: (not l.get("lifted") and l["resets_at"] > now, l["resets_at"]), default=None)
+
+
 def collect_opencode(since):
-    rows, seen = {}, set()
+    rows, seen, limits = {}, set(), []
     for path in glob.glob(DATA + "/opencode/opencode*.db"):
         try:
             db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
@@ -270,20 +312,154 @@ def collect_opencode(since):
                         total[i] += v
             except sqlite3.Error:
                 continue  # the table is absent in this version
+        try:
+            limits.append(free_limit(db, since))
+        except sqlite3.Error:
+            pass
         db.close()
-    return {"accounts": {}, "rows": [[*k, *v] for k, v in rows.items()]}
+    return {"accounts": {}, "rows": [[*k, *v] for k, v in rows.items()], "free_limit": last_limit(limits)}
+
+
+# --- Antigravity -------------------------------------------------------------------
+
+def proto(data):
+    """Protobuf message -> {field number: last value}: an int, or bytes for anything nested."""
+    def varint(i):
+        value = shift = 0
+        while True:
+            byte = data[i]
+            value, shift, i = value | (byte & 127) << shift, shift + 7, i + 1
+            if byte < 128:
+                return value, i
+    fields, i = {}, 0
+    while i < len(data):
+        tag, i = varint(i)
+        if tag & 7 == 0:
+            fields[tag >> 3], i = varint(i)
+            continue
+        size = {1: 8, 5: 4}.get(tag & 7)
+        if tag & 7 == 2:
+            size, i = varint(i)
+        if size is None or i + size > len(data):
+            raise ValueError("not a protobuf message")
+        fields[tag >> 3], i = data[i:i + size], i + size
+    return fields
+
+
+def sub(fields, number):
+    """A nested message, {} when absent."""
+    data = fields.get(number)
+    return proto(data) if isinstance(data, bytes) else {}
+
+
+def antigravity_model(chat):
+    """"Gemini 4 Carbon (High)" -> gemini-4-carbon, the name price lists use; else the API's id."""
+    shown, ident = (chat.get(k) if isinstance(chat.get(k), bytes) else b"" for k in (21, 19))
+    name = re.sub(r"\s*\(.*\)$", "", shown.decode("utf-8", "replace")).strip().lower().replace(" ", "-")
+    return name or ident.decode("utf-8", "replace") or "unknown"
+
+
+def antigravity_file(path):
+    """One conversation -> [[slot, model, in, out, cached, written, id]], a row per model answer.
+
+    Field numbers are those of the CLI's own descriptors: CortexStepGeneratorMetadata
+    {1 chat_model, 2 step_indices}, ChatModelMetadata {4 usage, 19 response_model, 21 display
+    name}, ModelUsageStats {2 input, 3 output (thinking included), 4 cache write, 5 cache read
+    (not in input), 11 response_id}. An answer has no date: its first step does."""
+    rows, at = [], os.stat(path).st_mtime
+    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+    try:
+        for (data,) in db.execute("SELECT data FROM gen_metadata ORDER BY idx").fetchall():
+            try:
+                answer = proto(data)
+                chat = sub(answer, 1)
+                used = sub(chat, 4)
+                steps = answer.get(2)
+                first = steps[0] & 127 if isinstance(steps, bytes) and steps else steps
+                if isinstance(steps, bytes) and steps and steps[0] > 127:  # packed varints: the first one
+                    first = proto(b"\x08" + steps[:next(n for n, b in enumerate(steps) if b < 128) + 1])[1]
+                step = db.execute("SELECT metadata FROM steps WHERE idx=?", (first,)).fetchone()
+                at = num(sub(proto(step[0]), 1).get(1)) if step and step[0] else 0
+            except (IndexError, TypeError, ValueError, StopIteration):
+                continue  # another version's layout
+            tokens = [num(used.get(k)) for k in (2, 3, 5, 4)]
+            if sum(tokens) and at:
+                ident = used.get(11)
+                rows.append([int(at // SLOT), antigravity_model(chat), *tokens,
+                             ident.decode("utf-8", "replace") if isinstance(ident, bytes) else ""])
+    finally:
+        db.close()
+    return rows
+
+
+def antigravity_limits():
+    """The quotas `agy usage` prints, as limit rows. Kept 5 minutes, and used past that when it does not answer."""
+    path = os.path.join(CACHE, "antigravity-limits-v1.json")
+    kept, now = obj(read_json(path)), time.time()
+    if 0 <= now - num(kept.get("at")) < 300:
+        return kept.get("limits") or []
+    agy = shutil.which("agy") or shutil.which("agy", path=HOME + "/.local/bin")
+    if not agy:
+        return []
+    try:
+        run = subprocess.run([agy, "--log-file", os.devnull, "usage", "--json"], stdin=subprocess.DEVNULL,
+                             capture_output=True, timeout=12, cwd=HOME)
+        groups = json.loads(run.stdout)["command"]["data"]["groups"]
+        rows = []
+        for n, group in enumerate(groups):
+            for b in group["buckets"]:
+                pct = round(100 * (1 - b["remaining_fraction"]), 2)
+                week = b.get("window") == "weekly"
+                rows.append({
+                    "kind": "weekly_all" if week else "session", "group": "weekly" if week else "session",
+                    # Only a second family of models needs its name on the gauge.
+                    "model": re.sub(r"\s+models$", "", str(group.get("name") or ""), flags=re.I) if n else "",
+                    "percent": pct, "severity": "critical" if pct >= 100 else "normal",
+                    "resets_at": str(b.get("reset_time") or ""), "is_active": False})
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        return kept.get("limits") or []
+    write_json(path, {"at": now, "limits": rows})
+    return rows
+
+
+def collect_antigravity(since):
+    cache_path = os.path.join(CACHE, "antigravity-rows-v1.json")
+    old, cache, rows, seen = obj(read_json(cache_path)), {}, {}, set()
+    for path in glob.glob(HOME + "/.gemini/antigravity*/conversations/*.db"):
+        try:
+            # While a conversation is open its last answers are in the -wal file.
+            stats = [os.stat(p) for p in (path, path + "-wal") if os.path.exists(p)]
+            if max(st.st_mtime for st in stats) < since:
+                continue
+            sig = [[st.st_mtime_ns, st.st_size] for st in stats]
+            hit = obj(old.get(path))
+            entry = hit if hit.get("sig") == sig else {"sig": sig, "rows": antigravity_file(path)}
+        except (OSError, ValueError, sqlite3.Error):
+            continue
+        cache[path] = entry
+        for slot, model, inp, out, cached, written, ident in entry["rows"]:
+            if ident and ident in seen:
+                continue
+            seen.add(ident)
+            total = rows.setdefault((slot, "", model), [0, 0, 0, 0, 0])
+            for i, v in enumerate((inp, out, cached, written, 1)):
+                total[i] += v
+    if cache != old:
+        write_json(cache_path, cache)
+    return {"accounts": {}, "rows": [[*k, *v, 0] for k, v in rows.items()], "limits": antigravity_limits()}
 
 
 def collect(today):
     since = day_start(year_window(today)) - 86400  # a day more: this machine's zone may differ
-    return {"version": 1, "codex": collect_codex(since), "opencode": collect_opencode(since)}
+    return {"version": 1, "codex": collect_codex(since), "opencode": collect_opencode(since),
+            "antigravity": collect_antigravity(since)}
 
 
 # --- report ------------------------------------------------------------------------
 
 def load_prices(today):
-    """USD per token of OpenAI's models, from LiteLLM, fetched once a day."""
-    path = os.path.join(CACHE, "tool-prices-v1.json")
+    """USD per token of OpenAI's and Google's models, from LiteLLM, fetched once a day."""
+    path = os.path.join(CACHE, "tool-prices-v2.json")
     cached = obj(read_json(path))
     if cached.get("day") == str(today):
         return obj(cached.get("models"))
@@ -293,10 +469,11 @@ def load_prices(today):
     except (OSError, ValueError):
         return obj(cached.get("models"))
     models = {}
-    for name, v in raw.items():
-        v = obj(v)
+    # Some Gemini models are only listed under a reseller, at Google's price; the plain name wins.
+    for name, v in sorted(raw.items(), key=lambda kv: kv[0].count("/")):
+        v, name = obj(v), re.sub(r"^(gemini|perplexity/google)/(?=gemini-)", "", name)
         inp, out = num(v.get("input_cost_per_token")), num(v.get("output_cost_per_token"))
-        if re.match(r"(gpt-|codex-|o\d)", name) and inp and out:
+        if re.match(r"(gpt-|codex-|gemini-|o\d)[^/]*$", name) and inp and out and name not in models:
             models[name] = [inp, out, num(v.get("cache_read_input_token_cost")) or inp,
                             num(v.get("cache_creation_input_token_cost")) or inp]
     if models:
@@ -342,10 +519,15 @@ def add(t, row, today, prices, machine):
 
 def report(machines, today, prices):
     out = {}
-    for tool in ("codex", "opencode"):
-        total, accounts, found = blank(), {}, False
+    for tool in ("codex", "opencode", "local", "antigravity"):
+        total, accounts, found, limits, quotas = blank(), {}, False, [], []
         for machine, data in machines:
-            part = obj(obj(data).get(tool))
+            part = obj(obj(data).get("opencode" if tool == "local" else tool))
+            if tool == "opencode" and part.get("free_limit"):
+                limits.append({**obj(part["free_limit"]), "machine": machine})
+            if tool == "antigravity" and part.get("limits"):
+                found = True
+                quotas = quotas or part["limits"]  # this machine first: one Google account is assumed
             for key, info in obj(part.get("accounts")).items():
                 found = True
                 a = accounts.setdefault(key, {**blank(), "plan": "", "status": "", "limits": [], "login_on": []})
@@ -357,14 +539,17 @@ def report(machines, today, prices):
             for row in part.get("rows") or []:
                 if not (isinstance(row, list) and len(row) == 9 and all(isinstance(v, (int, float)) for v in row[:1] + row[3:])):
                     continue
+                if tool in ("opencode", "local") and (str(row[2]).split("/")[0] in LOCAL_PROVIDERS) != (tool == "local"):
+                    continue
                 found = True
-                tariff = prices if tool == "codex" else None
+                tariff = prices if tool in ("codex", "antigravity") else None
                 add(total, row, today, tariff, machine)
                 if tool == "codex":
                     add(accounts.setdefault(row[1], {**blank(), "plan": "", "status": "", "limits": [], "login_on": []}),
                         row, today, tariff, machine)
         for t in (total, *accounts.values()):
             t["peak_day_tokens"] = max(t.pop("days").values(), default=0)
+        total["free_limit"], total["limits"] = last_limit(limits), quotas
         ranked = sorted(accounts.items(), key=lambda kv: (not kv[1]["login_on"], -kv[1]["year_tokens"]))
         out[tool] = {"found": found, "total": total, "accounts": [{"id": k, **v} for k, v in ranked]}
     return out

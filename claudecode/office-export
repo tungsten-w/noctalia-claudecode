@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""Everything the panel knows, as one JSON object for clawd-office's Usage page.
+
+  office-export [--accounts pro1=In,pro2=W] [--hosts name=user@host,...]
+
+Reads what the plugin already keeps: get-claude-usage (limits), its per-day ledger (tokens
+and cost per account and machine), its row cache (models, hours) and get-tools-usage (Codex,
+OpenCode). Totals only: no transcript, no login, no e-mail, no account id. Python stdlib only.
+
+  days    [date, series, machine, tokens, cost]   the year; series = index in `series`
+  detail  [date, tool, model, input, output, cache read, cache write, requests, cost, saved]
+  hours   [epoch hour, tool, tokens, requests, cost]
+In detail and hours, Claude only has the days whose transcripts still exist. saved = what the
+cache spared: the same tokens at the input price, minus what they cost.
+"""
+import argparse
+import collections
+import datetime as dt
+import glob
+import importlib.machinery
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+HOME = os.path.expanduser("~")
+STATE = os.environ.get("XDG_STATE_HOME") or HOME + "/.local/state"
+CACHE = os.environ.get("XDG_CACHE_HOME") or HOME + "/.cache"
+LEDGER = STATE + "/noctalia-claudecode/ledger-v1"
+ROWS = CACHE + "/noctalia-claudecode/rows-v3"
+PRICES = HOME + "/.claude/pricing-cache.json"
+
+
+def tools_module():
+    sys.dont_write_bytecode = True
+    loader = importlib.machinery.SourceFileLoader("tools_usage", HERE + "/get-tools-usage")
+    m = importlib.util.module_from_spec(importlib.util.spec_from_loader("tools_usage", loader))
+    loader.exec_module(m)
+    return m
+
+
+def pairs(text):
+    return dict(p.split("=", 1) for p in text.replace(",", " ").split() if "=" in p)
+
+
+def ledger_days(path, own, since):
+    """(date, account, tokens, cost) of one ledger, by the rules of merge_ledger: "?" is the
+    current account, and a line without account only counts for what the others do not cover."""
+    legacy, new, out = {}, collections.defaultdict(lambda: [0, 0.0]), []
+    try:
+        lines = open(path, encoding="utf-8").read().splitlines()
+    except OSError:
+        return out
+    for f in (line.split() for line in lines):
+        if len(f) < 3 or f[0] < since:
+            continue
+        tokens, cost = int(f[1]), float(f[2])
+        if len(f) < 4:
+            legacy[f[0]] = (tokens, cost)
+            continue
+        new[f[0]][0] += tokens
+        new[f[0]][1] += cost
+        out.append((f[0], own if f[3] == "?" else f[3], tokens, cost))
+    for day, (tokens, cost) in legacy.items():
+        rest = max(0, tokens - new[day][0]), max(0, cost - new[day][1])
+        if any(rest):
+            out.append((day, own, *rest))
+    return out
+
+
+def family(model):
+    parts = model.split("-")
+    return parts[1] if len(parts) >= 3 and parts[0] == "claude" else model
+
+
+def claude_rows():
+    """The cached rows, one per message id (the copy with the most output)."""
+    best = {}
+    for path in glob.iglob(ROWS + "/**/*.rows", recursive=True, include_hidden=True):
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for n, line in enumerate(fh):
+                f = line.split()
+                if len(f) < 8:
+                    continue
+                key = f[7] if f[7] != "-" else (path, n)
+                if key not in best or int(f[3]) > int(best[key][3]):
+                    best[key] = f
+    return best.values()
+
+
+def value(price, tokens):
+    """(cost, saved) in USD of [input, output, cache read, cache write] tokens."""
+    if not price:
+        return 0, 0
+    inp, out, read, write = price
+    cost = tokens[0] * inp + tokens[1] * out + tokens[2] * read + tokens[3] * write
+    return cost, tokens[2] * (inp - read) + tokens[3] * (inp - write)
+
+
+def limits_of(rows):
+    return [{k: r.get(k) for k in ("kind", "model", "percent", "resets_at")} for r in rows or []]
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--accounts", default="pro1=Pro 1", help="profile=name of each Claude account, in order")
+    ap.add_argument("--hosts", default="", help="name=user@host of each synced machine")
+    args = ap.parse_args()
+
+    run = subprocess.run(["bash", HERE + "/get-claude-usage", "--json"], capture_output=True, text=True, timeout=55)
+    claude = json.loads(run.stdout) if run.returncode == 0 else {}
+    profiles = {p["name"]: p for p in claude.get("profile_data") or []}
+    names = pairs(args.accounts)
+    hosts = {k: v.rsplit("@", 1)[-1] for k, v in pairs(args.hosts).items()}
+    here = os.uname().nodename.split(".")[0]
+    machine_of = lambda name: name if name in hosts else here
+
+    now = dt.datetime.now()
+    today, year = now.date(), str(now.year)
+    series, accounts, index = [], [], {}
+
+    def add_series(key, tool, name):
+        if key not in index:
+            index[key] = len(series)
+            series.append({"tool": tool, "name": name})
+        return index[key]
+
+    for profile, name in names.items():
+        p = profiles.get(profile)
+        if not p:
+            continue
+        add_series(p.get("account"), "claude", name)
+        accounts.append({"tool": "claude", "name": name, "plan": "Claude " + str(p.get("subscription") or "").title(),
+                         "expired": bool(p.get("login_expired")), "limits": limits_of(p.get("limits"))})
+
+    days = collections.defaultdict(lambda: [0, 0.0])
+    detail = collections.defaultdict(lambda: [0] * 7)
+    hours = collections.defaultdict(lambda: [0] * 3)
+
+    def count(day, hour, tool, model, tokens, requests, cost, saved):
+        for total, row in ((detail[day, tool, model], (*tokens, requests, cost, saved)), (hours[hour, tool], (sum(tokens), requests, cost))):
+            for i, v in enumerate(row):
+                total[i] += v
+
+    # Same week as the panel's: it may start in the year before.
+    since = min(year + "-01-01", str(today - dt.timedelta(days=today.weekday())))
+    for name, p in profiles.items():
+        base = HOME + "/.claude" if name == "default" else f"{HOME}/.ccs/instances/{name}"
+        for day, account, tokens, cost in ledger_days(f"{LEDGER}{base}/projects.tsv", p.get("account"), since):
+            d = days[day, add_series(account, "claude", "other account"), machine_of(name)]
+            d[0] += tokens
+            d[1] += cost
+    m = tools_module()
+    claude_prices = {k: [m.num(v.get(x)) for x in ("input", "output", "cache_read", "cache_write")]
+                     for k, v in m.obj(m.obj(m.read_json(PRICES)).get("models")).items()}
+    for f in claude_rows():
+        tokens = list(map(int, f[2:6]))
+        if f[0][:10] >= since and sum(tokens):
+            hour = int(dt.datetime.fromisoformat(f[0] + "+00:00").timestamp()) // 3600
+            count(f[0][:10], hour, "claude", family(f[1]), tokens, 1, *value(claude_prices.get(family(f[1])), tokens))
+    machines = [(here, m.collect(today))]
+    machines += [(os.path.basename(os.path.dirname(p)), m.read_json(p)) for p in sorted(glob.glob(m.SYNCED))]
+    prices = m.load_prices(today)
+    report = m.report(machines, today, prices)
+    for tool in ("codex", "opencode"):
+        found = report[tool]["accounts"]
+        for n, a in enumerate(found):
+            label = "Codex" if len(found) == 1 else f"Codex {n + 1}"
+            add_series((tool, a["id"]), tool, label)
+            accounts.append({"tool": tool, "name": label, "plan": ("ChatGPT " + a["plan"].title()) if a["plan"] else "",
+                             "expired": a["status"] == "expired", "limits": limits_of(a["limits"])})
+        for machine, data in machines:
+            for slot, account, model, *tokens, requests, cost in m.obj(m.obj(data).get(tool)).get("rows") or []:
+                day, saved = str(dt.date.fromtimestamp(slot * m.SLOT)), 0
+                if day < since:
+                    continue
+                if tool == "codex":
+                    cost, saved = value(prices.get(model), tokens)
+                d = days[day, add_series((tool, account), tool, "OpenCode" if tool == "opencode" else "Codex"), machine]
+                d[0] += sum(tokens)
+                d[1] += cost
+                count(day, slot * m.SLOT // 3600, tool, model.split("/")[-1], tokens, requests, cost, saved)
+    if report["opencode"]["found"]:
+        accounts.append({"tool": "opencode", "name": "OpenCode", "plan": "free models", "expired": False, "limits": [],
+                         "free_limit": report["opencode"]["total"]["free_limit"]})
+
+    short = lambda row: [round(v, 4) if isinstance(v, float) else v for v in row]
+    json.dump({
+        "version": 1, "generated_at": m.iso(now.timestamp()), "usd_eur_rate": claude.get("usd_eur_rate") or 0,
+        "hosts": hosts, "accounts": accounts, "series": series,
+        "days": [[*k, *short(v)] for k, v in sorted(days.items())],
+        "detail": [[*k, *short(v)] for k, v in sorted(detail.items()) if sum(v[:4])],
+        "hours": [[*k, *short(v)] for k, v in sorted(hours.items()) if v[0]],
+    }, sys.stdout, separators=(",", ":"))
+
+
+if __name__ == "__main__":
+    main()

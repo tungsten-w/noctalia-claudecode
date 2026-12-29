@@ -10,6 +10,7 @@ import pathlib
 import sqlite3
 import sys
 import tempfile
+import types
 import unittest
 
 sys.dont_write_bytecode = True
@@ -26,6 +27,7 @@ def load(home):
     m = importlib.util.module_from_spec(importlib.util.spec_from_loader("tools_usage", loader))
     loader.exec_module(m)
     m.fetch_limits = lambda login: ([], "", "")
+    m.shutil.which = lambda *a, **k: None  # no agy
     return m
 
 
@@ -44,6 +46,19 @@ def session(home, name, *records):
     d = home / "sessions/2026/12/28"
     d.mkdir(parents=True, exist_ok=True)
     (d / name).write_text("".join(json.dumps({"timestamp": t, "type": k, "payload": p}) + "\n" for t, k, p in records))
+
+
+def varint(n):
+    out = b""
+    while n > 127:
+        out, n = out + bytes([n & 127 | 128]), n >> 7
+    return out + bytes([n])
+
+
+def pb(fields):
+    """{number: int or bytes} as a protobuf message."""
+    return b"".join(varint(k << 3 | (2 if isinstance(v, bytes) else 0))
+                    + (varint(len(v)) + v if isinstance(v, bytes) else varint(v)) for k, v in fields.items())
 
 
 def usage(rid, inp, cached, out, model="gpt-x", at=NOON):
@@ -65,7 +80,7 @@ class ToolsUsage(unittest.TestCase):
 
     def test_nothing_installed(self):
         r = self.report()
-        self.assertFalse(r["codex"]["found"] or r["opencode"]["found"])
+        self.assertFalse(r["codex"]["found"] or r["opencode"]["found"] or r["antigravity"]["found"])
 
     def test_codex_tokens_cost_and_fork_dedupe(self):
         login(self.codex, "u1")
@@ -145,6 +160,80 @@ class ToolsUsage(unittest.TestCase):
         self.assertEqual(t["week_models"], {"p/m": 240})
         self.assertEqual(t["peak_day_tokens"], 240)
         self.assertEqual((t["year_models"], t["year_model_costs"]), ({"p/m": 240}, {"p/m": 0.75}))
+
+    def test_local_models_leave_opencode(self):
+        slot = int(self.m.epoch(NOON) // self.m.SLOT)
+        rows = [[slot, "", "local/qwen4-35b-a3b", 300, 20, 700, 0, 1, 0], [slot, "", "opencode/x-free", 5, 0, 0, 0, 1, 0]]
+        r = self.report(extra=[("srv", {"opencode": {"rows": rows}})])
+        self.assertEqual(r["local"]["total"]["year_models"], {"local/qwen4-35b-a3b": 1020})
+        self.assertEqual(r["local"]["total"]["machines"], {"srv": 1020})
+        self.assertEqual(r["opencode"]["total"]["year_models"], {"opencode/x-free": 5})
+        self.assertFalse(self.report()["local"]["found"])
+
+    def test_opencode_free_limit(self):
+        d = self.home / ".local/share/opencode"
+        d.mkdir(parents=True)
+        db = sqlite3.connect(d / "opencode.db")
+        db.execute("CREATE TABLE session_message (id TEXT, type TEXT, time_created INT, data TEXT)")
+        start = int(self.m.epoch(NOON) * 1000)
+
+        def add(minute, **data):
+            db.execute("INSERT INTO session_message VALUES (?,'assistant',?,?)", (str(minute), start + minute * 60000,
+                       json.dumps({"model": {"providerID": "opencode", "id": "m-free"}, **data})))
+            db.commit()
+            return self.report()["opencode"]["total"]["free_limit"]
+
+        self.assertIsNone(add(0, tokens={"output": 5}))
+        self.assertIsNone(add(1, error={"type": "provider.rate-limit", "retryAfterMs": 5000}))
+        hit = add(2, error={"type": "provider.free-limit", "retryAfterMs": 3600000})
+        self.assertEqual(hit, {"hit_at": "2026-12-28T12:02:00Z", "resets_at": "2026-12-28T13:02:00Z",
+                               "lifted": False, "machine": "local"})
+        self.assertFalse(add(3, error={"type": "aborted"})["lifted"])
+        self.assertTrue(add(4, tokens={"output": 5})["lifted"])
+
+    def antigravity(self, *answers):
+        """A conversation of (first step, id, input, output, cached, shown model) answers."""
+        d = self.home / ".gemini/antigravity-cli/conversations"
+        d.mkdir(parents=True, exist_ok=True)
+        db = sqlite3.connect(d / "c.db")
+        db.executescript("CREATE TABLE gen_metadata (idx INT, data BLOB); CREATE TABLE steps (idx INT, metadata BLOB)")
+        at = pb({1: pb({1: int(self.m.epoch(NOON))})})
+        for n, (step, rid, inp, out, cached, shown) in enumerate(answers):
+            chat = pb({4: pb({2: inp, 3: out, 5: cached, 9: out, 11: rid}), 19: b"gemini-id", 21: shown})
+            db.execute("INSERT INTO gen_metadata VALUES (?,?)", (n, pb({1: chat, 2: varint(step) + varint(step + 1)})))
+            db.execute("INSERT INTO steps VALUES (?,?)", (step, at))
+        db.execute("INSERT INTO gen_metadata VALUES (99, ?)", (b"\xff\xff",))  # unreadable: skipped
+        db.commit()
+        db.close()
+
+    def test_antigravity_tokens_and_cost(self):
+        self.antigravity((1, b"a", 100, 10, 50, b"Gemini 4 Carbon (High)"), (300, b"b", 5, 1, 0, b""),
+                         (400, b"a", 100, 10, 50, b"Gemini 4 Carbon (High)"))  # same answer again
+        t = self.report({"gemini-4-carbon": [1, 10, 0.1, 1]})["antigravity"]["total"]
+        self.assertEqual(t["year_models"], {"gemini-4-carbon": 160, "gemini-id": 6})
+        self.assertAlmostEqual(t["today_cost"], 100 + 100 + 5)
+        self.assertEqual((t["unpriced_tokens"], t["week_messages"], t["limits"]), (6, 2, []))
+
+    def test_antigravity_limits(self):
+        def bucket(window, left):
+            return {"window": window, "remaining_fraction": left, "reset_time": "2099-01-01T00:00:00Z"}
+        out = {"command": {"data": {"groups": [{"name": "Gemini Models", "buckets": [bucket("weekly", 0.75)]},
+                                               {"name": "Other Models", "buckets": [bucket("5h", 0)]}]}}}
+        self.m.shutil.which = lambda *a, **k: "/usr/bin/agy"
+        self.m.subprocess = types.SimpleNamespace(DEVNULL=0, SubprocessError=OSError,
+                                                  run=lambda *a, **k: types.SimpleNamespace(stdout=json.dumps(out)))
+        rows = self.report()["antigravity"]["total"]["limits"]
+        self.assertEqual([(r["kind"], r["model"], r["percent"], r["severity"]) for r in rows],
+                         [("weekly_all", "", 25, "normal"), ("session", "Other", 100, "critical")])
+        # No answer once the 5 minutes are over: the last limits stay.
+        self.m.subprocess.run = lambda *a, **k: types.SimpleNamespace(stdout="signed out")
+        self.m.time = types.SimpleNamespace(time=lambda: 4e9)
+        self.assertEqual(self.m.antigravity_limits(), rows)
+
+    def test_limit_still_on_wins_over_a_lifted_one(self):
+        on = {"hit_at": "2099-01-01T00:00:00Z", "resets_at": "2099-01-01T01:00:00Z", "lifted": False}
+        lifted = {"hit_at": "2099-01-01T00:30:00Z", "resets_at": "2099-01-01T02:00:00Z", "lifted": True}
+        self.assertEqual(self.m.last_limit([lifted, None, on]), on)
 
     def test_week_spanning_new_year(self):
         login(self.codex, "u1")

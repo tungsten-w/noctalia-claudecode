@@ -59,23 +59,28 @@ local function profileUsage(u, name)
   return v
 end
 
--- profile = "codex" (first account), "codex:2"… or "opencode": the same pill for a tool of
+-- profile = "codex" (first account), "codex:2"…, "opencode", "antigravity" or "local": the same pill for a tool of
 -- get-tools-usage, in the shape profileUsage returns. nil for a Claude profile name;
 -- false while there is no data for the tool.
+local TOOL_LABEL = { opencode = "OpenCode", antigravity = "Antigravity", ["local"] = noctalia.tr("local_title") }
+local TOOL_GLYPH = { opencode = "terminal-2", antigravity = "planet", ["local"] = "cpu" }
+
 local function toolUsage(name, rate)
   local tool, n = name:match("^(codex):?(%d*)$")
-  if name == "opencode" then tool = name end
+  if TOOL_LABEL[name] then tool = name end
   if not tool then return nil end
   local t = type(tools) == "table" and tools[tool]
   if type(t) ~= "table" or not t.found then return false end
-  local a = tool == "opencode" and t.total or t.accounts[tonumber(n) or 1]
+  local a = TOOL_LABEL[tool] and t.total or t.accounts[tonumber(n) or 1]
   if not a then return false end
   local v = table.clone(a)
   v.tool, v.usd_eur_rate = tool, rate
-  v.plan_label = tool == "codex" and `ChatGPT {shared.shortModelName(a.plan)}` or "OpenCode"
+  v.plan_label = tool == "codex" and `ChatGPT {shared.shortModelName(a.plan)}` or TOOL_LABEL[tool]
   v.five_hour_window = false
   for _, w in a.limits or {} do
-    if w.kind == "session" then
+    if (w.model or "") ~= "" then
+      continue -- the pill shows the main models; the panel has every gauge
+    elseif w.kind == "session" then
       v.five_hour_window, v.five_hour_util, v.five_hour_reset = true, w.percent, w.resets_at
     else
       v.seven_day_util, v.seven_day_reset = w.percent, w.resets_at
@@ -92,10 +97,10 @@ local function render()
 
   local tool = toolUsage(cfg.profile, type(usage) == "table" and usage.usd_eur_rate or 0)
   if tool == false then
-    barWidget.setGlyph(cfg.profile == "opencode" and "terminal-2" or "brand-openai")
+    barWidget.setGlyph(TOOL_GLYPH[cfg.profile] or "brand-openai")
     barWidget.setGlyphColor("on_surface_variant")
     barWidget.setText("")
-    barWidget.setTooltip(noctalia.tr(tools == nil and "loading_tools" or (cfg.profile == "opencode" and "opencode_missing" or "codex_missing")))
+    barWidget.setTooltip(noctalia.tr(tools == nil and "loading_tools" or (TOOL_LABEL[cfg.profile] and `{cfg.profile}_missing` or "codex_missing")))
     return
   end
 
@@ -182,6 +187,11 @@ local function render()
     arc = { pct = 100 * todayTokens / math.max(1, tonumber(usage.peak_day_tokens) or 0), p = shown[1] }
     tracked = { p = shown[1] }
   end
+  -- OpenCode's free limit reached: a full red ring until the reset.
+  local freeLimit, limited = shared.freeLimit(usage)
+  if limited then
+    arc.pct, tracked.reset = 100, freeLimit.resets_at
+  end
 
   -- pill_extras rides beside the percentage, describing the window the ring
   -- tracks — the 5-hour one under "both", the same one the arc follows, so the
@@ -207,7 +217,7 @@ local function render()
   for _, p in shown do
     if shared.SEVERITY[p.status] > shared.SEVERITY[worst] then worst = p.status end
   end
-  local color = paceColor(worst, "on_surface")
+  local color = limited and shared.LIMIT_RED or paceColor(worst, "on_surface")
   local showsPace = cfg.extras == "pace" or cfg.extras == "both"
   if not showsPace and (worst == "over" or worst == "over_quota") then
     text = `{text} ↑`
@@ -228,12 +238,13 @@ local function render()
   end
   -- Without a limit the ring is often empty, and the usual track is the bar's own color:
   -- an outline and a faint disc keep the pill visible.
-  if usage.no_limits then inner = { frac = 0, role = "on_surface", opacity = 1 } end
+  -- A tool whose ring already shows the week (or no limit at all): an empty disc, like its neighbours.
+  if usage.tool and not inner then inner = { frac = 0, role = "on_surface", opacity = 1 } end
   local ringPath = nil
   if cfg.style == "ring" or cfg.style == "ring_text" then
     ringPath = ring.path({
       frac = arc.pct / 100,
-      role = paceColor(arc.p.status, "on_surface"),
+      role = limited and shared.LIMIT_RED or paceColor(arc.p.status, "on_surface"),
       inner = inner,
       track = usage.no_limits and "outline_variant" or nil,
     }, {
@@ -288,6 +299,12 @@ local function render()
       value = clock and `{value}  ·  {countdown} ({clock})` or `{value}  ·  {countdown}`
     end
     row(w.label, value)
+  end
+
+  if freeLimit then
+    local clock = shared.formatResetClock(freeLimit.resets_at)
+    row(noctalia.tr("free_limit"), limited and `{shared.formatCountdownShort(freeLimit.resets_at)} ({clock})`
+      or noctalia.tr("free_limit_ok"))
   end
 
   row(noctalia.tr("today"), `{formatTokens(todayTokens)}  ({formatCost(usage.today_cost, rate)})`)

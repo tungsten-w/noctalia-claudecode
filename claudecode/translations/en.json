@@ -97,7 +97,7 @@
     },
     "profile": {
       "label": "Profile",
-      "description": "What this pill shows: a Claude account (default for ~/.claude, or a ~/.ccs/instances folder name), codex (codex:2 for the second account) or opencode. OpenCode has no limit: its ring is today against your busiest day."
+      "description": "What this pill shows: a Claude account (default for ~/.claude, or a ~/.ccs/instances folder name), codex (codex:2 for the second account), opencode, antigravity, or local (models run on this machine, through OpenCode). OpenCode and local models report no percentage: its ring is today against your busiest day, and full red while the free limit is reached."
     },
     "left_profile": {
       "label": "Left panel column (Pro 1)",
@@ -118,6 +118,10 @@
     "sync_interval": {
       "label": "Remote sync interval",
       "description": "How often to pull the remote machines' usage (minutes)."
+    },
+    "office_host": {
+      "label": "clawd-office server",
+      "description": "Sends the totals (no transcript, no login) to clawd-office's Usage page after each refresh. user@host, over SSH with the key above. Empty = off."
     },
     "left_label": {
       "label": "Left column title",
@@ -158,7 +162,9 @@
     "all": "All",
     "claude": "Claude",
     "codex": "Codex",
-    "opencode": "OpenCode"
+    "opencode": "OpenCode",
+    "antigravity": "Antigravity",
+    "local": "Local"
   },
   "this_machine": "this machine",
   "no_limits": "No usage limit reported",
@@ -166,15 +172,27 @@
   "codex_expired": "Login expired: open Codex on {machine}",
   "codex_missing": "No Codex usage yet. Install the Codex CLI, then run: codex login",
   "opencode_missing": "No OpenCode usage yet. Install OpenCode and start a session: opencode",
-  "python_missing": "Codex and OpenCode usage needs python3",
-  "loading_tools": "Loading Codex and OpenCode usage…",
+  "python_missing": "Codex, OpenCode and Antigravity usage needs python3",
+  "loading_tools": "Loading Codex, OpenCode and Antigravity usage…",
   "opencode_note": "billed per token",
+  "antigravity_note": "cost at API prices",
+  "antigravity_missing": "No Antigravity usage yet. Install the Antigravity CLI, then run: agy login",
+  "all_antigravity": "Antigravity · all machines",
+  "local_title": "Local models",
+  "local_note": "run on your own machines, free",
+  "local_missing": "No local model used yet. Run one through OpenCode, under a provider named local, ollama, lmstudio, llama.cpp or vllm",
+  "all_local": "Local models · all machines",
+  "free_limit": "Free limit",
+  "free_limit_ok": "not reached",
+  "free_limit_on": "Free limit reached · resets at {at} (in {time}) · {machine}",
+  "free_limit_last": "Free limit not reached · last hit {hit}, reset {reset} · {machine}",
+  "free_limit_none": "Free limit not reached",
   "models_this_month": "Models this month",
   "nothing_this_month": "Nothing this month",
   "unpriced": "{tokens} tokens this year have no public price: not in the cost",
   "all_codex": "Codex · all accounts and machines",
   "all_opencode": "OpenCode · all machines",
-  "all_tools": "All · Claude + Codex + OpenCode",
+  "all_tools": "All · Claude + Codex + OpenCode + Antigravity + Local",
   "models_this_year": "All models · this year",
   "nothing_this_year": "Nothing this year",
   "busiest_day": "Busiest day",

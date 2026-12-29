@@ -342,6 +342,18 @@ function M.formatResetClock(iso, withDay)
   return os.date(fmt, epoch)
 end
 
+-- OpenCode's free models: free_limit of get-tools-usage is the last refused request.
+-- → the limit, and whether it still holds (reset ahead, nothing went through since).
+function M.freeLimit(total)
+  local l = type(total) == "table" and total.free_limit
+  local epoch = type(l) == "table" and M.resetEpoch(l.resets_at)
+  if not epoch then return nil, false end
+  return l, not l.lifted and epoch > os.time()
+end
+
+-- The palette's error role is orange-brown under Lumen; a used-up limit wants red.
+M.LIMIT_RED = "#E5484D"
+
 -- ── profile projection ─────────────────────────────────────────────────────
 
 function M.findProfile(usage, name)

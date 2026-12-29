@@ -1,8 +1,8 @@
 --!nonstrict
--- AI usage — click panel with four tabs: All, Claude, Codex, OpenCode.
+-- AI usage — click panel with six tabs: All, Claude, Codex, OpenCode, Antigravity, Local.
 --
 -- All: every account of every tool as a small card, the week stacked per tool and the
--- grand total. Codex / OpenCode: data of get-tools-usage (state "tools").
+-- grand total. Codex / OpenCode / Antigravity: data of get-tools-usage (state "tools").
 -- Claude: two accounts side by side. Left column: the left_profile setting (default "default", Pro 1); right column:
 -- right_profile (default "pro2", Pro 2). Each column shows one liquid gauge per rate
 -- window, the account's tokens / cost and a compact 7-day chart. Every machine's
@@ -60,14 +60,16 @@ local tools = noctalia.state.get("tools")
 local switch = noctalia.state.get("switch") -- account switch in progress or failed
 
 -- Tabs of the panel. The last one used is kept in the plugin's data dir. The desktop
--- widget always shows Claude: the lock screen takes no clicks.
+-- widget always shows All, every tool at once: the lock screen takes no clicks.
 local TABS = {
   { id = "all", glyph = "layout-grid" },
   { id = "claude", glyph = "robot" },
   { id = "codex", glyph = "brand-openai" },
   { id = "opencode", glyph = "terminal-2" },
+  { id = "antigravity", glyph = "planet" },
+  { id = "local", glyph = "cpu" },
 }
-local TOOL_COLOR = { claude = ACCENT, codex = "tertiary", opencode = "secondary" }
+local TOOL_COLOR = { claude = ACCENT, codex = "tertiary", opencode = "secondary", antigravity = "#E69F00", ["local"] = "#56B4E9" }
 
 local function tabFile() return `{noctalia.pluginDataDir()}/tab` end
 
@@ -78,7 +80,7 @@ local function validTab(id)
   return nil
 end
 
-local tab = isDesktop and "claude" or validTab(noctalia.readFile(tabFile())) or "all"
+local tab = isDesktop and "all" or validTab(noctalia.readFile(tabFile())) or "all"
 
 local isOpen = false
 local hovered = nil -- { side = "left"|"right", day = 1..7 } while over a daily bar
@@ -411,8 +413,10 @@ local setTab -- defined with the wiring
 local function tabBar()
   local buttons = {}
   for _, t in TABS do
+    local text = noctalia.tr(`tabs.{t.id}`)
     table.insert(buttons, ui.button({
-      key = `tab-{t.id}`, flexGrow = 1, controlSize = "sm", glyph = t.glyph, text = noctalia.tr(`tabs.{t.id}`),
+      key = `tab-{t.id}`, flexGrow = 5 + #text, controlSize = "sm", glyph = t.glyph, text = text, -- 5: glyph and padding
+      fontSize = 11, -- six tabs on one line
       variant = t.id == tab and "primary" or "ghost",
       onClick = function() setTab(t.id) end,
     }))
@@ -425,7 +429,7 @@ local function header()
   if isDesktop then
     return ui.row({ gap = 10, align = "center" }, {
       ui.glyph({ name = loading and "loader-2" or "robot", size = 22, color = ACCENT }),
-      ui.label({ text = noctalia.tr("title"), fontSize = 16, fontWeight = "bold", flexGrow = 1 }),
+      ui.label({ text = noctalia.tr("title_panel"), fontSize = 16, fontWeight = "bold", flexGrow = 1 }),
     })
   end
   return ui.row({ gap = 10, align = "center" }, {
@@ -470,8 +474,6 @@ local function resetAt(iso)
   return day and `{day} {hm}` or hm
 end
 
--- The palette's error role is orange-brown under Lumen; a used-up week wants red.
-local WEEK_OUT_RED = "#E5484D"
 
 -- weekOut = the plan-wide week window when it is used up (>= 100 %), else nil.
 -- Then no message goes through whatever the 5-hour window says, so the session
@@ -479,7 +481,7 @@ local WEEK_OUT_RED = "#E5484D"
 -- compact = the smaller gauges of the All tab.
 local function gaugeBlock(side, w, big, charging, weekOut, compact)
   local blocked = weekOut ~= nil and w.kind == "session"
-  local role = blocked and WEEK_OUT_RED or paceColor(w.status, ACCENT)
+  local role = blocked and shared.LIMIT_RED or paceColor(w.status, ACCENT)
   local percent = blocked and math.max(100, weekOut.percent) or w.percent
   local gw, gh = big and 88 or 52, big and 136 or 100
   if compact then gw, gh = big and 52 or 38, big and 80 or 64 end
@@ -631,6 +633,7 @@ local function usageCard(pd, rate, opts)
   elseif sessionPace and not compact then
     table.insert(children, ui.label({ text = sessionPace, fontSize = 11, color = "on_surface_variant" }))
   end
+  if opts.status then table.insert(children, opts.status) end
   if #blocks > 0 and not compact then table.insert(children, ui.separator({})) end
   table.insert(children, consumptionRow(todayTokens, pd, rate))
   if opts.extra then table.insert(children, opts.extra) end
@@ -888,18 +891,81 @@ local function codexTab(rate)
   return body
 end
 
+-- OpenCode's free limit: red with the reset time while it holds, else the last one, muted.
+local function freeLimitLine(total)
+  local l, on = shared.freeLimit(total)
+  if not l then return muted(noctalia.tr("free_limit_none"), 11) end
+  local machine = machineName(l.machine)
+  if not on then
+    return muted(noctalia.tr("free_limit_last", { machine = machine,
+      hit = os.date("%d/%m %H:%M", shared.resetEpoch(l.hit_at)), reset = os.date("%H:%M", shared.resetEpoch(l.resets_at)) }), 11)
+  end
+  return ui.row({ key = "free-limit", gap = 6, align = "center" }, {
+    ui.glyph({ name = "alert-circle", size = 15, color = shared.LIMIT_RED }),
+    ui.label({ text = noctalia.tr("free_limit_on", { machine = machine, at = resetAt(l.resets_at),
+      time = shared.formatCountdownShort(l.resets_at) }),
+      fontSize = 12, fontWeight = "bold", color = shared.LIMIT_RED, maxLines = 2, flexGrow = 1 }),
+  })
+end
+
 local function opencodeTab(rate)
   local t = toolData("opencode")
   if not t then return { toolMissing("opencode") } end
   local bar = modelBar(t.total, 2 * COLUMN_W + 12 - 28, 4)
   local body = {
     usageCard(t.total, rate, { side = "opencode", title = "OpenCode", subtitle = noctalia.tr("opencode_note"),
-      noLimits = true, hideNoLimits = true, width = 2 * COLUMN_W + 12 }),
+      noLimits = true, hideNoLimits = true, status = freeLimitLine(t.total), width = 2 * COLUMN_W + 12 }),
     modelsCard(t.total, 2 * COLUMN_W + 12, rate),
     totalBanner(t.total, noctalia.tr("all_opencode"), rate),
   }
   if bar then table.insert(body, 2, card({ bar }, { key = "model-share", width = 2 * COLUMN_W + 12 })) end
   return body
+end
+
+local function antigravityTab(rate)
+  local t = toolData("antigravity")
+  if not t then return { toolMissing("antigravity") } end
+  return {
+    ui.row({ gap = 12, align = "stretch" }, {
+      usageCard(t.total, rate, { side = "antigravity", title = "Antigravity", subtitle = noctalia.tr("antigravity_note"),
+        noLimits = #t.total.limits == 0 }),
+      modelsCard(t.total, COLUMN_W),
+    }),
+    totalBanner(t.total, noctalia.tr("all_antigravity"), rate),
+  }
+end
+
+-- Antigravity in the All tab: one line, a fifth card would not fit in the panel's height.
+local function antigravityStrip(total, rate)
+  local w = shared.windows({ limits = total.limits })[1]
+  local children = {
+    ui.box({ width = 8, height = 8, radius = 4, fill = TOOL_COLOR.antigravity }),
+    ui.label({ text = "Antigravity", fontSize = 13, fontWeight = "bold" }),
+  }
+  if w and #total.limits > 0 then
+    local cd = shared.formatCountdownShort(w.resetIso)
+    local role = w.percent >= 100 and shared.LIMIT_RED or paceColor(w.status, ACCENT)
+    table.insert(children, ui.progress({ progress = fillFraction(w.percent), fill = role, height = 6, flexGrow = 1 }))
+    table.insert(children, ui.label({ text = w.stale and "—" or `{round(w.percent)}%`, fontSize = 13, fontWeight = "bold", color = role }))
+    if cd then table.insert(children, muted(noctalia.tr("in_time", { time = cd }), 11)) end
+  else
+    table.insert(children, ui.label({ text = noctalia.tr("no_limits"), fontSize = 11, color = "on_surface_variant", flexGrow = 1 }))
+  end
+  table.insert(children, muted(`{noctalia.tr("today")} {formatTokens(total.daily[shared.todayIndex()])} · {noctalia.tr("month")} {formatTokens(total.month_tokens)}`, 11))
+  return card({ ui.row({ gap = 8, align = "center" }, children) }, { key = "antigravity-strip", padding = 10 })
+end
+
+-- Models that run on the machine itself: no limit and no bill, only tokens.
+local function localTab(rate)
+  local t = toolData("local")
+  if not t then return { toolMissing("local") } end
+  local width = 2 * COLUMN_W + 12
+  return {
+    usageCard(t.total, rate, { side = "local", title = noctalia.tr("local_title"), subtitle = noctalia.tr("local_note"),
+      noLimits = true, hideNoLimits = true, width = width }),
+    modelsCard(t.total, width, rate),
+    totalBanner(t.total, noctalia.tr("all_local"), rate),
+  }
 end
 
 -- ── All tab ─────────────────────────────────────────────────────────────────
@@ -913,13 +979,17 @@ local function allTab(left, right, rate)
       table.insert(cards, accountColumn(index == 1 and "left" or "right", index, name, rate, 0, true))
     end
   end
-  local codex, opencode = toolData("codex"), toolData("opencode")
+  local codex, opencode, onDevice = toolData("codex"), toolData("opencode"), toolData("local")
+  local antigravity = toolData("antigravity")
+  -- Its line takes the height of the last model names; the lock screen tile has a fixed box.
+  local modelRows = antigravity and (isDesktop and 1 or 2) or 3
   for n, a in codex and codex.accounts or {} do
     table.insert(cards, codexCard(a, n, #codex.accounts, rate, true))
   end
   if opencode then
     table.insert(cards, usageCard(opencode.total, rate, { side = "opencode", title = "OpenCode", compact = true, noLimits = true,
-      extra = modelBar(opencode.total, COLUMN_W - 28, 3) }))
+      hideNoLimits = true, status = freeLimitLine(opencode.total),
+      extra = modelBar(opencode.total, COLUMN_W - 28, modelRows) }))
   end
 
   -- One series per tool, stacked per day; their sum is the banner.
@@ -930,6 +1000,8 @@ local function allTab(left, right, rate)
     { id = "claude", pd = shared.projection(usage, "all") },
     { id = "codex", pd = codex and codex.total },
     { id = "opencode", pd = opencode and opencode.total },
+    { id = "antigravity", pd = antigravity and antigravity.total },
+    { id = "local", pd = onDevice and onDevice.total },
   } do
     if s.pd then
       table.insert(series, s)
@@ -964,16 +1036,20 @@ local function allTab(left, right, rate)
 
   local legend = {}
   for _, s in series do
-    table.insert(legend, ui.row({ gap = 6, align = "center", flexGrow = 1 }, {
+    -- Four entries with their cost fill the line: a fifth leaves room for the tokens only
+    -- (the cost of a day is in its tooltip). A free tool never shows a cost.
+    local cost = #series <= 4 and (tonumber(s.pd.month_cost) or 0) > 0 and ` · {formatCost(s.pd.month_cost, rate)}` or ""
+    table.insert(legend, ui.row({ gap = #series > 4 and 4 or 6, align = "center" }, {
       ui.box({ width = 8, height = 8, radius = 4, fill = TOOL_COLOR[s.id] }),
       ui.label({ text = noctalia.tr(`tabs.{s.id}`), fontSize = 11, fontWeight = "medium" }),
-      muted(`{formatTokens(s.pd.month_tokens)} · {formatCost(s.pd.month_cost, rate)}`, 11),
+      muted(`{formatTokens(s.pd.month_tokens)}{cost}`, 11),
     }))
   end
 
   local body = cardRows(cards)
+  if antigravity then table.insert(body, antigravityStrip(antigravity.total, rate)) end
   table.insert(body, card({
-    ui.row({ gap = 8, align = "center" }, { muted(noctalia.tr("month"), 11), unpack(legend) }),
+    ui.row({ gap = 8, align = "center", justify = "space_between" }, { muted(noctalia.tr("month"), 11), unpack(legend) }),
     chart,
   }, { key = "by-tool", gap = 8, padding = 12 }))
   table.insert(body, totalBanner(sum, noctalia.tr("all_tools"), rate))
@@ -1096,6 +1172,10 @@ renderNow = function()
     body = codexTab(rate)
   elseif tab == "opencode" then
     body = opencodeTab(rate)
+  elseif tab == "antigravity" then
+    body = antigravityTab(rate)
+  elseif tab == "local" then
+    body = localTab(rate)
   elseif tab == "claude" then
     body = claudeTab(left, right, rate)
   else

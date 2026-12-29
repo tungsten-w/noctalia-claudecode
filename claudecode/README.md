@@ -6,10 +6,11 @@ refreshed in the background and mirrored into a bar pill, a click panel and a de
 tile. Ported from the original [Dank Material Shell plugin](https://github.com/titeya/dms-claudecode)
 by Nicolas Bellamy.
 
-Since 2.0 the click panel has four tabs: **All**, **Claude**, **Codex** and **OpenCode**.
+Since 2.0 the click panel has tabs: **All**, **Claude**, **Codex**, **OpenCode**,
+**Antigravity** and **Local**.
 All shows every account of every tool, the week stacked per tool and the grand total. A bar pill
-shows a Claude account, `codex` or `opencode` (its Profile setting); the desktop tile
-shows Claude.
+shows a Claude account, `codex`, `opencode`, `antigravity` or `local` (its Profile setting); the desktop and
+lock screen tile shows All.
 
 It reads the usage Anthropic already reports for your own account, using the credentials
 Claude Code holds, so it covers the real subscription rate windows — the 5-hour
@@ -42,8 +43,8 @@ older id `panel`.
 - An authenticated Claude Code install, i.e. `~/.claude/.credentials.json` exists.
 - `jq` and `curl` on `PATH`. The service checks for both and reports a status instead of
   running when either is missing.
-- `python3` for the Codex and OpenCode tabs (standard library only). Without it, or
-  without either tool, the Claude side works unchanged.
+- `python3` for the Codex, OpenCode and Antigravity tabs (standard library only). Without it, or
+  without any of these tools, the Claude side works unchanged.
 - `bash`, plus the usual base userland that `get-claude-usage` calls: `awk`, `grep`,
   `date`, `cut`, `tr`, `wc`, `cat`, `head`, `find`, `xargs`, `basename`, `mktemp`,
   `mkdir`, `mv`, `rm`, `seq` and `sort`. These ship with coreutils, findutils and gawk on
@@ -99,9 +100,9 @@ noctalia msg plugin tungsten/claudecode:service all refresh
 ```
 
 For an always-visible copy, add the desktop widget from the desktop-widget editor
-(`noctalia msg desktop-widgets-edit`). It lays out the same panel; being a desktop
-surface it takes no hover, so the daily chart has no per-bar detail and the profile
-selector is a cycle button rather than a dropdown.
+(`noctalia msg desktop-widgets-edit`). It lays out the panel's All tab, on the
+desktop or the lock screen; it takes no hover or click, so there are no tabs and the daily
+chart has no per-bar detail.
 
 ## Settings
 
@@ -166,7 +167,7 @@ summed, so week and month totals and costs read about twice as high as they were
   into `~/.claude`, without a new `/login`, and puts the previous one away; each login exists
   once, since a copy would die at the first token renewal. Both profiles must be
   `~/.ccs/instances/<name>` with their own login.
-- `get-tools-usage` — Codex and OpenCode, a Python script. With `--collect` it prints this
+- `get-tools-usage` — Codex, OpenCode and Antigravity, a Python script. With `--collect` it prints this
   machine's raw totals; `claude-usage-sync` runs that on each remote over SSH.
 - `service.luau` — headless service: runs both scripts on the configured interval and
   publishes the parsed results as `usage`, `status` and `tools`.
@@ -188,7 +189,18 @@ What this plugin touches, so nothing is a surprise:
   endpoint, for the account's limits; never refreshes or rewrites it. Reads the session
   files for tokens. If the endpoint does not answer, the last limits recorded in the
   sessions are shown.
-- **OpenCode**: opens `~/.local/share/opencode/opencode*.db` read-only.
+- **Local**: models that run on the machine itself (llama.cpp, Ollama…) and are used through
+  OpenCode, under a provider named `local`, `ollama`, `lmstudio`, `llama.cpp`, `llamacpp` or
+  `vllm`. They are taken out of the OpenCode numbers. Requests sent to the model server by
+  another program are not counted.
+- **OpenCode**: opens `~/.local/share/opencode/opencode*.db` read-only. The free models'
+  limit comes from the last refused request (`provider.free-limit` and its wait): OpenCode
+  reports no percentage before that. The panel and the pill turn red until the reset.
+- **Antigravity**: opens the CLI's conversations (`~/.gemini/antigravity*/conversations/*.db`)
+  read-only for the tokens, and runs `agy usage --json` at most every 5 minutes for the
+  limits; the login itself is never read. The format is internal to Antigravity and can change
+  with an update. Limits are those of one Google account; the cost is what the tokens would
+  cost on the API. Conversations of the Antigravity IDE kept in another format are not counted.
 - **Remote machines**: `get-tools-usage --collect` runs there through `python3 -`, asks for
   the Codex limits from there, keeps its session cache in `~/.cache/noctalia-claudecode/`,
   and returns totals only: no token, no conversation.
@@ -241,3 +253,9 @@ not clear from the code and its comment, that is worth an issue.
 ## License
 
 [MIT](LICENSE)
+
+## Usage page of clawd-office
+
+With `office_host` set (`user@host`), the service runs `office-export` after each refresh and
+sends its JSON over SSH to `~/.config/clawd-office/usage.json` on that machine: limits, tokens and
+cost per day, account and machine, models, hours. Totals only: no transcript, login or account id.
